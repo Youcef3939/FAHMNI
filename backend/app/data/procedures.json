@@ -1,0 +1,17 @@
+[
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": ["steg", "steg tunisie"],
+    "steps": [
+      "STEG customer counters accept bill payments by cheque or cash.",
+      "If the customer has enrolled in direct debit, STEG says the bill is deducted ten days after it is received if no dispute is made."
+    ],
+    "source": {
+      "title": "Comment payer votre facture ? — STEG",
+      "url": "https://www.steg.com.tn/fr/page/comment-payer-votre-facture",
+      "published_at": null,
+      "reviewed_at": "2026-12-11"
+    },
+    "verified": true
+  }
+]

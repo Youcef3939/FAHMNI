@@ -377,9 +377,22 @@ class MainActivity : ComponentActivity() {
         // Always enabled. announce() stops any sound first, then plays the new one.
         when (flow.value) {
             Flow.SCANNING -> lastGuidance?.let { announce(it) } ?: vibrate(this)
-            Flow.ANSWER, Flow.DONE ->
-                if (answerSentences.isNotEmpty()) replayAnswer() else vibrate(this)  // no network
+            Flow.ANSWER, Flow.DONE -> repeatAnswer()
             else -> vibrate(this)  // CAPTURED, MASKING, UPLOADING: nothing to repeat yet
+        }
+    }
+
+    /**
+     * The one Repeat for the answer, for the button, the tap zone, the volume key AND the voice command:
+     * the cached answer audio again, from the beginning. No network, and never a label read by the phone's TTS.
+     * [onFinished] runs (UI thread) when it has been replayed, or at once if there is nothing to replay.
+     */
+    private fun repeatAnswer(onFinished: (() -> Unit)? = null) {
+        if (answerSentences.isNotEmpty()) {
+            replayAnswer(onFinished)
+        } else {
+            vibrate(this)
+            onFinished?.invoke()
         }
     }
 
@@ -1471,8 +1484,12 @@ class MainActivity : ComponentActivity() {
             listenOnce(session, prompt = null) { heard ->
                 if (!stillHere()) return@listenOnce
                 if (heard == null) { finish(); return@listenOnce }
-                when (commandFor(heard, sensitive.value.isNotEmpty())) {
-                    VoiceCommand.REPEAT -> replayAnswer { listenCommand(session) }
+                val command = commandFor(heard, sensitive.value.isNotEmpty())
+                // Names and a flag only: never audio, never a transcript.
+                Log.d(VOICE, "intent=${heard.name.lowercase()} action=${command.name.lowercase()} " +
+                    "cachedAnswer=${answerIsCached(answerSentences, answerAudio)}")
+                when (command) {
+                    VoiceCommand.REPEAT -> repeatAnswer { listenCommand(session) }
                     VoiceCommand.SCAN_ANOTHER -> scanAnotherAction()
                     VoiceCommand.READ_NUMBERS -> requestRead()
                     VoiceCommand.STOP -> {
@@ -1567,6 +1584,7 @@ class MainActivity : ComponentActivity() {
         )
         const val KEY_MIC_REFUSED = "mic_refused"
         const val TAG = "MainActivity"
+        const val VOICE = "Voice"
         const val FLOW = "Flow"
         const val MAX_CHUNK_CHARS = 400
         const val KEY_CONSENT = "consent_process"

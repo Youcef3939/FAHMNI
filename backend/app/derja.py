@@ -26,7 +26,24 @@ RETAKE_MESSAGES = {
     "numbers_not_clear": "ما نجمتش نقرا الأرقام مليح، قرّب شوية وعاود صوّر الورقة.",
     "not_a_paper": "ما لقيتش ورقة في الصورة، عاود صوّر الورقة.",
 }
-READ_ONLY_NOTICE = "عندنا الخطوات الرسمية كان لفواتير STEG."
+# PLACEHOLDER WORDING: every Derja sentence in this block (the two fixed messages, the
+# issuer names and the generic bill steps) must be checked by a native Derja speaker before
+# release. None of it contains anything read from the paper.
+MEDICAL_MESSAGE = (
+    "هاذي ورقة طبية. أنا ما نشرحش النتائج الطبية، اسأل الطبيب ولا الصيدلي متاعك."
+)
+UNSUPPORTED_MESSAGE = "هاذا النوع من الأوراق مازال ما نجمش نقراه."
+# Issuers whose Arabic-script name is spoken; any other issuer is spoken as printed.
+ISSUER_NAMES = {"STEG": "الستاغ", "SONEDE": "الصوناد", "ONAS": "الأونّاس"}
+# PLACEHOLDER WORDING FOR A NATIVE SPEAKER: bill_label_derja and spoken_derja in
+# data/procedures.json (the SONEDE entry) are fixed Derja that a native Derja speaker must review before
+# release. They are spoken exactly as written: the model never writes or rephrases them.
+# Spoken after the key facts of any bill that has no verified procedure of its own. Generic
+# on purpose: no payment place, fee, penalty or phone number is ever named.
+GENERIC_BILL_STEPS = (
+    "ادفع قبل آخر أجل. خلّي الوصل عندك. "
+    "كان ما تنجمش تخلّص، اتصل بالجهة اللي باعثة الفاتورة على النومرو المكتوب في الفاتورة."
+)
 RECEIPT_NOTICE = "الخلاص تمّ من قبل. خلّي الوصل عندك."
 
 
@@ -54,18 +71,31 @@ def is_receipt(doc_type: str) -> bool:
     return doc_type.strip().casefold().replace(" ", "_") == "payment_receipt"
 
 
-def build_key_sentence(fields: DocumentFields) -> str:
-    """Type, issuer, amount, date: the sentence the user must always hear first."""
-    label = TYPE_LABELS.get(fields.doc_type.strip().casefold().replace(" ", "_"), DEFAULT_TYPE_LABEL)
+def spoken_issuer(issuer: str | None) -> str | None:
+    return ISSUER_NAMES.get(issuer, issuer) if issuer else None
+
+
+def build_key_sentence(fields: DocumentFields, bill_label: str | None = None) -> str:
+    """Type, issuer (only if known), amount, date: the sentence the user must always hear first.
+
+    [bill_label] (a procedure's bill_label_derja, e.g. "فاتورة ماء") replaces the generic word for a
+    utility bill only.
+    """
+    doc_type = fields.doc_type.strip().casefold().replace(" ", "_")
+    label = TYPE_LABELS.get(doc_type, DEFAULT_TYPE_LABEL)
+    if bill_label and doc_type == "utility_bill":
+        label = bill_label
+    issuer = spoken_issuer(fields.issuer)
+    source = f" من {issuer}" if issuer else ""
     if is_receipt(fields.doc_type):
         return (
-            f"هاذا {label} من {fields.issuer}. "
+            f"هاذا {label}{source}. "
             f"المبلغ {spoken_amount(fields.amount or '')}. "
             f"التاريخ {spoken_date(fields.date or '')}. "
             f"{RECEIPT_NOTICE}"
         )
     return (
-        f"هاذي {label} من {fields.issuer}. "
+        f"هاذي {label}{source}. "
         f"المبلغ {spoken_amount(fields.amount or '')}. "
         f"آخر أجل {spoken_date(fields.deadline or '')}."
     )

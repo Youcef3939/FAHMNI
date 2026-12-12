@@ -4,7 +4,15 @@ from typing import Callable
 from uuid import uuid4
 
 from .config import Settings
-from .derja import READ_ONLY_NOTICE, RETAKE_MESSAGES, build_key_sentence, is_receipt
+from .derja import (
+    MEDICAL_MESSAGE,
+    GENERIC_BILL_STEPS,
+    RETAKE_MESSAGES,
+    UNSUPPORTED_MESSAGE,
+    build_key_sentence,
+    is_receipt,
+)
+from .issuers import resolve_issuer
 from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
@@ -176,6 +184,12 @@ class AnalysisOrchestrator:
                 return self._retake("not_a_paper")
             raise
 
+        unsupported = self._unsupported(fields)
+        if unsupported is not None:
+            # Decided on the document type alone: nothing read from the paper is returned,
+            # saved or logged, and a clear paper of this kind is never sent back for a retake.
+            return unsupported
+
         validated, reason = self._validate(fields, text)
         if validated is None:
             return self._retake(reason or "blurry")
@@ -186,7 +200,13 @@ class AnalysisOrchestrator:
             message, checklist, sources, outcome = key_sentence, [], [], "answered"
         else:
             procedure = await run_tool("verify", lambda: self._verify(validated))
-            if procedure is not None and procedure.verified and procedure.steps:
+            if procedure is not None and procedure.verified and procedure.spoken_derja:
+                # Fixed text only: the key sentence (with the entry's bill label), then spoken_derja
+                # exactly as written. No model call, so nothing is added or rephrased.
+                key_sentence = build_key_sentence(validated, procedure.bill_label_derja)
+                message = f"{key_sentence} {procedure.spoken_derja}"
+                checklist, sources, outcome = [], [procedure.source], "answered"
+            elif procedure is not None and procedure.verified and procedure.steps:
                 message, checklist = key_sentence, []
                 try:
                     explanation = await run_tool(
@@ -203,13 +223,15 @@ class AnalysisOrchestrator:
                 sources = [procedure.source]
             else:
                 # No official steps for this paper, but the user still hears the facts.
-                message = f"{key_sentence} {READ_ONLY_NOTICE}"
+                message = f"{key_sentence} {GENERIC_BILL_STEPS}"
                 checklist, sources, outcome = [], [], "read_only"
 
         paper: SavedPaper | None = None
         if consent_to_save:
             recap = (
-                f"{validated.doc_type} from {validated.issuer}; amount {validated.amount}; "
+                f"{validated.doc_type}"
+                + (f" from {validated.issuer}" if validated.issuer else "")
+                + f"; amount {validated.amount}; "
                 + (f"date {validated.date}" if validated.date else f"deadline {validated.deadline}")
                 + f". {validated.action or ''}"
             ).strip()
@@ -250,6 +272,30 @@ class AnalysisOrchestrator:
             confidence=0,
         )
 
+    @staticmethod
+    def _unsupported(fields: DocumentFields) -> AnalyzeResponse | None:
+        """A fixed read_only answer for medical or unsupported papers, else None.
+
+        Medical papers are recognised from the document type alone, whatever the photo
+        quality, so they never loop through retakes. Other unsupported papers are only
+        recognised when the photo itself is not reported as poor; a poor photo of an
+        unknown paper still gets the normal retake advice.
+        """
+        doc_type = fields.doc_type.strip().casefold().replace(" ", "_")
+        if doc_type == "medical":
+            message = MEDICAL_MESSAGE
+        elif doc_type == "other" and fields.readable and fields.quality_issue is None:
+            message = UNSUPPORTED_MESSAGE
+        else:
+            return None
+        return AnalyzeResponse(
+            outcome="read_only",
+            retake=False,
+            message=message,
+            fields=None,
+            confidence=0,
+        )
+
     def _validate(
         self, fields: DocumentFields, text: str
     ) -> tuple[DocumentFields | None, RetakeReason | None]:
@@ -262,8 +308,9 @@ class AnalysisOrchestrator:
         # whatever the model said about blank paper or other papers in the frame.
         receipt = is_receipt(fields.doc_type)
         when = fields.date if receipt else fields.deadline
-        issuer = _clean_label(fields.issuer)
-        if not issuer or not fields.amount or not when:
+        # The issuer is optional: an unknown one is spoken as nothing, never guessed.
+        issuer = resolve_issuer(_clean_label(fields.issuer), text)
+        if not fields.amount or not when:
             return None, hint or "cut_off"
 
         amount = normalize_amount(fields.amount)

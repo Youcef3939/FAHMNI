@@ -76,6 +76,17 @@ class VoiceInputTest {
     }
 
     @Test
+    fun answer_is_cached_only_when_every_chunk_has_audio() {
+        val audio = byteArrayOf(1, 2)
+        assertEquals(true, answerIsCached(listOf("a"), arrayOf<ByteArray?>(audio)))
+        assertEquals(true, answerIsCached(listOf("a", "b"), arrayOf<ByteArray?>(audio, audio)))
+        assertEquals(false, answerIsCached(emptyList(), emptyArray()))
+        assertEquals(false, answerIsCached(listOf("a"), arrayOfNulls<ByteArray>(1)))        // /tts failed: phone TTS
+        assertEquals(false, answerIsCached(listOf("a", "b"), arrayOf<ByteArray?>(audio, null)))
+        assertEquals(false, answerIsCached(listOf("a", "b"), arrayOf<ByteArray?>(audio)))    // sizes differ
+    }
+
+    @Test
     fun yes_no_and_unknown_are_not_commands() {
         for (heard in listOf(VoiceIntent.YES, VoiceIntent.NO, VoiceIntent.UNKNOWN)) {
             assertEquals(heard.name, VoiceCommand.NOT_UNDERSTOOD, commandFor(heard, true))

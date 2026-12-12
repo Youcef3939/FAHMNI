@@ -1,7 +1,10 @@
 [
   {
     "doc_type": "utility_bill",
-    "issuer_aliases": ["steg", "steg tunisie"],
+    "issuer_aliases": [
+      "steg",
+      "steg tunisie"
+    ],
     "steps": [
       "STEG customer counters accept bill payments by cheque or cash.",
       "If the customer has enrolled in direct debit, STEG says the bill is deducted ten days after it is received if no dispute is made."
@@ -11,6 +14,41 @@
       "url": "https://www.steg.com.tn/fr/page/comment-payer-votre-facture",
       "published_at": null,
       "reviewed_at": "2026-12-11"
+    },
+    "verified": true
+  },
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": [
+      "sonede",
+      "sonede tunisie",
+      "الصوناد"
+    ],
+    "steps": [
+      "You can pay at a SONEDE district office; card payment terminals are available there.",
+      "You can pay at a Tunisian Post office.",
+      "You can pay online on portail.sonede.com.tn. You need the contract number and either a postal e-payment method or a bank card. Create an account, log in, add the contract number, then pay the bill.",
+      "D17 and Paysmart are other ways to pay.",
+      "If you cannot pay in full, ask at the SONEDE agency about instalments. For unpaid bills, SONEDE announced on 30 November 2026 a plan with a 30% advance and the rest paid over 3 to 5 months.",
+      "If the high bill comes from unusual consumption, the instalments are decided at the subscriber office.",
+      "If the high consumption comes from a leak, ask for a reduction within 15 days of the payment deadline."
+    ],
+    "bill_label_derja": "فاتورة ماء",
+    "spoken_derja": "تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. وإذا ما تنجّمش تخلّص الكل، امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع.",
+    "step_sources": [
+      "https://managers.tn/2025/07/17/la-sonede-lance-le-paiement-electronique-tpe/",
+      "https://www.webdo.tn/fr/actualite/national/apres-la-steg-et-les-grandes-surfaces-la-sonede-n-accepte-plus-les-anciens-cheques/219405/",
+      "https://idaraty.tn/fr/procedures/paiement-online-facture-eaux-sonede",
+      "https://managers.tn/?p=90333",
+      "https://www.tuniscope.com/article/445873/actualites/societe/factures-d-eau-impayees-la-sonede-propose-un-echelonnement-sur-5-mois-241711",
+      "https://idaraty.tn/fr/procedures/paiement-par-facilite-des-factures-deau",
+      "https://idaraty.tn/fr/procedures/degrevement-exceptionnel-des-frais-de-consommation"
+    ],
+    "source": {
+      "title": "Paiement en ligne de la facture d'eau - SONEDE — Idaraty",
+      "url": "https://idaraty.tn/fr/procedures/paiement-online-facture-eaux-sonede",
+      "published_at": null,
+      "reviewed_at": "2026-12-12"
     },
     "verified": true
   }

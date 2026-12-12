@@ -108,3 +108,90 @@ async def test_groq_forces_arabic_and_biases_recognition_with_the_command_words(
     assert b'name="language"\r\n\r\nar\r\n' in body
     assert b'name="prompt"\r\n\r\n' + WHISPER_PROMPT.encode("utf-8") + b"\r\n" in body
     assert len(WHISPER_PROMPT) < 200  # a short prompt
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("audio/mp4", ("audio.m4a", "audio/mp4")),
+        ("audio/m4a", ("audio.m4a", "audio/mp4")),
+        ("audio/mpeg", ("audio.mp3", "audio/mpeg")),
+        ("audio/mp3", ("audio.mp3", "audio/mpeg")),
+        ("audio/wav", ("audio.wav", "audio/wav")),
+        ("audio/x-wav", ("audio.wav", "audio/wav")),
+        ("audio/webm", ("audio.webm", "audio/webm")),
+        ("audio/ogg", ("audio.ogg", "audio/ogg")),
+        ("Audio/MP4; codecs=mp4a.40.2", ("audio.m4a", "audio/mp4")),
+        ("audio/aac", ("audio.m4a", "audio/mp4")),
+        ("", ("audio.m4a", "audio/mp4")),
+    ],
+)
+def test_audio_upload_name_follows_the_content_type(content_type, expected):
+    from app.providers import audio_upload_name
+
+    assert audio_upload_name(content_type) == expected
+
+
+@pytest.mark.asyncio
+async def test_groq_upload_has_a_file_name_extension_and_matching_part_type():
+    captured = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = request.content
+        return httpx.Response(200, json={"text": "نعم"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GroqWhisperProvider(Settings(groq_api_key="test-key"), client)
+        await provider.transcribe(b"voice-sample", "audio/mp4")
+
+    assert b'name="file"; filename="audio.m4a"' in captured["body"]
+    assert b"Content-Type: audio/mp4" in captured["body"]
+
+
+@pytest.mark.asyncio
+async def test_groq_rejection_logs_status_and_error_but_not_audio_or_transcript(caplog):
+    from app.providers import ProviderError
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "file must be one of the supported formats",
+                            "type": "invalid_request_error"}},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GroqWhisperProvider(Settings(groq_api_key="test-key"), client)
+        with caplog.at_level("WARNING", logger="fahimni.providers"):
+            with pytest.raises(ProviderError) as info:
+                await provider.transcribe(b"secret-audio-bytes", "audio/mp4")
+
+    assert info.value.reason == "provider_rejected"
+    assert "status=400" in caplog.text
+    assert "invalid_request_error" in caplog.text
+    assert "secret-audio-bytes" not in caplog.text
+    assert "test-key" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_prompts_state_the_issuer_rule():
+    prompts = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        text = json.dumps({"doc_type": "utility_bill", "confidence": 0.9, "readable": True})
+        if len(prompts) == 1:
+            text = "SONEDE"
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiProvider(Settings(gemini_api_key="test-key"), client)
+        await provider.read(b"image", "image/png")
+        await provider.classify("sample bill")
+
+    read_prompt, classify_prompt = prompts
+    assert "company that bills the customer" in read_prompt
+    for needle in ("never a ministry", "Ministère de", "use null", "Never guess"):
+        assert needle in classify_prompt
+    for issuer in ("STEG", "SONEDE", "ONAS", "Topnet", "Tunisie Telecom", "Ooredoo",
+                   "Orange", "CNAM", "CNSS", "La Poste"):
+        assert issuer in classify_prompt

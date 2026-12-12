@@ -64,6 +64,9 @@ class ProcedureMatch(BaseModel):
     steps: list[str]
     source: ProcedureSource
     verified: bool
+    # Optional fixed Derja (see derja.py). With spoken_derja the answer is fixed text only.
+    bill_label_derja: str | None = None
+    spoken_derja: str | None = None
 
 
 class Explanation(BaseModel):

@@ -88,6 +88,10 @@ fun commandFor(intent: VoiceIntent, hasSensitive: Boolean): VoiceCommand = when 
     VoiceIntent.YES, VoiceIntent.NO, VoiceIntent.UNKNOWN -> VoiceCommand.NOT_UNDERSTOOD
 }
 
+/** True when the answer has text and the backend audio of every chunk is in memory (Repeat then needs no network). */
+fun answerIsCached(sentences: List<String>, audio: Array<ByteArray?>): Boolean =
+    sentences.isNotEmpty() && audio.size == sentences.size && audio.all { it != null }
+
 /** A short beep that says "speak now". No sound file: the platform's ToneGenerator. */
 class Beeper {
     private val handler = Handler(Looper.getMainLooper())

@@ -29,6 +29,8 @@ class ProcedureKnowledgeBase:
                     "steps": entry["steps"],
                     "source": entry["source"],
                     "verified": entry["verified"],
+                    "bill_label_derja": entry.get("bill_label_derja"),
+                    "spoken_derja": entry.get("spoken_derja"),
                 }
             )
         return None

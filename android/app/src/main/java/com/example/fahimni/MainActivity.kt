@@ -1,5 +1,7 @@
 package com.example.fahimni
 
+import android.os.Looper
+import android.os.Handler
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -220,6 +222,21 @@ class MainActivity : ComponentActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()     // reading, saving, deleting
     private val queueExecutor = Executors.newSingleThreadExecutor()  // waiting papers, one by one
     private val queueRunning = AtomicBoolean(false)
+    private val waitingHandler = Handler(Looper.getMainLooper())
+    @Volatile private var nextWaitingTry = 0L  // after a failed read: not before this (elapsedRealtime)
+
+    /** On the camera screen, sends the waiting papers: at the app start, and when the backend is back. */
+    private val waitingTick = object : Runnable {
+        override fun run() {
+            val onCamera = cameraShown && flow.value == Flow.SCANNING
+            if (mayStartWaiting(
+                    onCamera, hasConsent(), waitingCount.intValue, pendingConfirm.value != null,
+                    audio.isBusy || queueSpeaking, SystemClock.elapsedRealtime(), nextWaitingTry,
+                )
+            ) processWaiting()
+            waitingHandler.postDelayed(this, WAITING_TICK_MS)
+        }
+    }
     @Volatile private var visible = false
     private var maskedCopy: File? = null  // the masked copy of this run (path only); deleted once no question needs it
 
@@ -303,6 +320,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         resumeAsk?.invoke()
+        waitingHandler.postDelayed(waitingTick, WAITING_TICK_MS)
         if (cameraShown) maybeOpenSavedPaper()  // not on a cold start: onCameraReady does it
     }
 
@@ -317,6 +335,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         visible = false
         network.stop()
+        waitingHandler.removeCallbacks(waitingTick)
         val fromSavedPaper = detail.value != null
         clearSensitive()
         audio.stop()
@@ -2090,13 +2109,16 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Between two scans, with a connection: send the waiting papers one by one, while the app is open.
-     * Each result is spoken, then the file is deleted. Needs the consent answer to be yes.
+     * Each result is spoken, then the file is deleted. Needs the consent answer to be yes. Started after an
+     * answer (DONE) or, by [waitingTick], from the camera screen.
      */
     private fun processWaiting() {
         // Never over a question, nor between the save question and what follows it.
         if (!hasConsent() || waitingCount.intValue == 0 || pendingConfirm.value != null || afterSave != null) return
         if (!queueRunning.compareAndSet(false, true)) return
         queueExecutor.execute {
+            val fromCamera = AtomicInteger(-1)  // the session of an answer screen opened from the camera
+            var asked = false
             try {
                 while (visible) {
                     val reachable = backend.health()
@@ -2106,11 +2128,15 @@ class MainActivity : ComponentActivity() {
                     val temp = File(cacheDir, "waiting_tmp.jpg")
                     try {
                         if (!waiting.decrypt(paper, temp)) { waiting.deletePhoto(paper); continue }
+                        val started = scanSession
                         val outcome = backend.read(temp)
                         var message = when (outcome) {
                             is OnlineOutcome.Answer -> outcome.message
                             is OnlineOutcome.Retake -> outcome.message.orEmpty()
-                            else -> break  // an error: keep the paper
+                            else -> {  // an error: keep the paper, and do not retry at once
+                                nextWaitingTry = SystemClock.elapsedRealtime() + WAITING_RETRY_MS
+                                break
+                            }
                         }
                         val answer = outcome as? OnlineOutcome.Answer
                         // Medical or identity: deleted now, also if the sentence below is cut off.
@@ -2121,30 +2147,56 @@ class MainActivity : ComponentActivity() {
                             runOnUiThread { waitingCount.intValue = waiting.count() }
                         }
                         // Speak the result, wait until it has been said, then delete the paper.
-                        val session = scanSession
+                        val spokenIn = AtomicInteger(-1)
                         val said = CountDownLatch(1)
                         val ok = AtomicBoolean(false)
                         runOnUiThread {
+                            // A new scan, a question or another screen while it was being read: not now.
+                            val free = visible && scanSession == started && pendingConfirm.value == null &&
+                                afterSave == null && (flow.value == Flow.SCANNING || flow.value == Flow.DONE)
+                            if (!free) {
+                                said.countDown()
+                                return@runOnUiThread
+                            }
+                            if (flow.value == Flow.SCANNING) {  // to the answer screen, camera off
+                                clearSensitive()
+                                if (!goTo(Flow.ANSWER)) {
+                                    said.countDown()
+                                    return@runOnUiThread
+                                }
+                                releaseCamera()
+                                fromCamera.set(scanSession)
+                            }
+                            val session = scanSession
+                            spokenIn.set(session)
                             detail.value = null  // another paper is being read: the answer screen
                             photoOpen.value = false
                             paperPhoto.value = null
                             if (refused) forgetAnswer()  // nothing left to save, send or ask about
                             shownType.value = speaker.cleanLabel(answer?.typeLabel)
-                            speakSentences(getString(R.string.waiting_result_intro) + " " + message, session) {
-                                ok.set(true)
+                            // Also run after a "repeat" that took over the first reading.
+                            val read = firstReading.start {
+                                if (session == scanSession) {
+                                    if (flow.value == Flow.ANSWER) goTo(Flow.DONE)
+                                    ok.set(true)
+                                }
                                 said.countDown()
+                            }
+                            speakSentences(getString(R.string.waiting_result_intro) + " " + message, session) {
+                                runOnUiThread(read)
                             }
                         }
                         while (!said.await(1, TimeUnit.SECONDS)) {
-                            if (session != scanSession || !visible) break  // a new scan or leaving: stop
+                            if (!visible || spokenIn.get() >= 0 && spokenIn.get() != scanSession) break
                         }
                         if (!ok.get()) break
                         if (refused) continue
                         waiting.stopWaiting(paper)  // the photo stays only with a saved paper
                         runOnUiThread { waitingCount.intValue = waiting.count() }
                         if (answer != null &&
-                            !afterWaitingAnswer(paper.nameWithoutExtension, answer, temp, session)
+                            !afterWaitingAnswer(paper.nameWithoutExtension, answer, temp, spokenIn.get())
                         ) {
+                            asked = true
                             break  // a question is being asked: the queue goes on after it
                         }
                     } finally {
@@ -2153,6 +2205,13 @@ class MainActivity : ComponentActivity() {
                 }
             } finally {
                 queueRunning.set(false)
+                val session = fromCamera.get()
+                if (session >= 0 && !asked) runOnUiThread {
+                    // Came from the camera: listen, so that "a new paper" needs no screen.
+                    if (session == scanSession && flow.value == Flow.DONE && pendingConfirm.value == null) {
+                        startCommandMode(session)
+                    }
+                }
             }
         }
     }

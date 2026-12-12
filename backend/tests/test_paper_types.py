@@ -5,7 +5,7 @@ import logging
 import pytest
 
 from app.ask import answer_question
-from app.derja import ASK_FALLBACK, OVERDUE_NOTICE
+from app.derja import build_unknown_sentence, ASK_FALLBACK, OVERDUE_NOTICE
 from app.knowledge import ProcedureKnowledgeBase
 from app.main import create_app
 from app.models import AskRequest, DocumentFields
@@ -16,7 +16,9 @@ from app.paper_types import (
     LETTER_NOTICE,
     MEDICAL_MESSAGE,
     PAPER_TYPES,
+    UNKNOWN_EMPTY,
     UNKNOWN_INTRO,
+    has_paid_stamp,
     has_payment_proof,
     paper_type,
     resolve_type,
@@ -334,7 +336,7 @@ async def test_an_unknown_paper_with_nothing_to_read_is_not_a_retake_loop(real, 
     model_says(fake_vision, "Bonjour", doc_type="unknown", confidence=0.1)
     for _ in range(3):
         result = await run(real)
-        assert result.message == f"{UNKNOWN_INTRO} {LETTER_NOTICE}"
+        assert result.message == f"{UNKNOWN_EMPTY} {LETTER_NOTICE}"
         assert result.retake is False
 
 
@@ -393,3 +395,38 @@ def test_analyze_adds_doc_type_and_type_label_and_never_logs_them(
     assert body["fields"]["doc_type"] == "utility_bill"  # the app's existing value
     for private in ("electricity_gas_bill", "فاتورة ضو", "42.500", "STEG"):
         assert private not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Montant a payer 84.320 DT Date limite 20/12/2026 PAYE / PAID",
+        "Facture STEG\nMontant à payer : 84,320 DT\n*** PAYÉ ***",
+        "Facture\nPayé le 01/12/2026",
+    ],
+)
+def test_a_stamped_bill_is_a_receipt_whatever_the_model_picked(text):
+    for picked in ("electricity_gas_bill", "other_bill", "water_bill"):
+        assert resolve_type(paper_type(picked), "STEG", text).id == "payment_receipt"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Montant à payer 10 DT. Si vous avez déjà payé, ignorez cet avis.",
+        "Montant à payer 10 DT\nPayé : 0,000",
+        "Montant à payer 10 DT\nPAYE : 0,000",
+        "Payé\nReste à payer : 10,000 DT",
+        "Montant à payer 10 DT\nPayé le: ........",
+        "Facture STEG. Reçu. Bulletin de versement. Montant à payer 10 DT",
+    ],
+)
+def test_an_unpaid_bill_stays_a_bill(text):
+    assert not has_paid_stamp(text)
+    assert resolve_type(paper_type("electricity_gas_bill"), "STEG", text).id == "electricity_gas_bill"
+
+
+def test_an_unknown_paper_with_nothing_read_does_not_announce_information():
+    empty = DocumentFields(doc_type="other", confidence=1, readable=True)
+    assert build_unknown_sentence(empty) == UNKNOWN_EMPTY
+    assert build_unknown_sentence(empty.model_copy(update={"amount": "10 DT"})).startswith(UNKNOWN_INTRO)

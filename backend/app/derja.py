@@ -8,7 +8,7 @@ from .paper_types import (  # noqa: F401
     LETTER_NOTICE,
     MEDICAL_MESSAGE,
     RECEIPT_NOTICE,
-    UNKNOWN_INTRO,
+    UNKNOWN_EMPTY, UNKNOWN_INTRO,
 )
 
 
@@ -88,7 +88,8 @@ def build_unknown_sentence(fields: DocumentFields) -> str:
     """For a paper of unknown type: says so, then only what was read."""
     issuer = spoken_issuer(fields.issuer)
     source = f" من {issuer}." if issuer else ""
-    return f"{UNKNOWN_INTRO}{source}{_amount_and_deadline(fields)}"
+    facts = f"{source}{_amount_and_deadline(fields)}"
+    return f"{UNKNOWN_INTRO}{facts}" if facts else UNKNOWN_EMPTY
 
 
 def build_key_sentence(fields: DocumentFields, label: str) -> str:

@@ -30,6 +30,8 @@ MEDICAL_MESSAGE = (
 IDENTITY_MESSAGE = "هاذي ورقة هوية، أنا ما نشرحهاش وما نخبّيهاش."
 # Said before the facts of a paper whose type is not known.
 UNKNOWN_INTRO = "ما عرفتش نوع الورقة بالضبط، وهاذي المعلومات اللي قريتها."
+# When there is nothing to say after it (no sender, amount or date). PLACEHOLDER: to be reviewed.
+UNKNOWN_EMPTY = "ما عرفتش نوع الورقة بالضبط، وما لقيتش فيها مبلغ ولا أجل."
 
 Mode = Literal["full", "read_only", "refuse"]
 
@@ -94,7 +96,7 @@ def paper_type(model_type: str) -> PaperType:
 
 
 def resolve_type(picked: PaperType, issuer: str | None, ocr_text: str) -> PaperType:
-    """The model's pick, corrected by the issuer and by the proof a receipt needs.
+    """The model's pick, corrected by the issuer, by the proof a receipt needs and by a paid stamp.
 
     ``issuer`` is the canonical name from issuers.resolve_issuer. A refused type is never
     overridden.
@@ -105,8 +107,13 @@ def resolve_type(picked: PaperType, issuer: str | None, ocr_text: str) -> PaperT
     if receipt and has_payment_proof(ocr_text):
         return picked
     if issuer in ISSUER_TYPES:
-        return PAPER_TYPES[ISSUER_TYPES[issuer]]
-    return PAPER_TYPES["other_bill"] if receipt else picked
+        kind = PAPER_TYPES[ISSUER_TYPES[issuer]]
+    else:
+        kind = PAPER_TYPES["other_bill"] if receipt else picked
+    # A bill stamped as paid is never announced as one to pay, whatever the model called it.
+    if kind.required == _BILL and has_paid_stamp(ocr_text):
+        return PAPER_TYPES["payment_receipt"]
+    return kind
 
 
 # ------------------------------------------------------------------- proof of payment
@@ -140,6 +147,27 @@ _PROOF_WORDS = re.compile(
 def _without_accents(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+_DIGIT = re.compile(r"\d")
+_FULL_DATE = re.compile(r"\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}")
+_STILL_TO_PAY = re.compile(r"reste a payer\s*:?\s*(?=[\d.,]*[1-9])\d")
+
+
+def has_paid_stamp(ocr_text: str) -> bool:
+    """True only for a paid stamp: stricter than has_payment_proof, so that a bill's own lines
+    ("Payé : 0,000", "Reste à payer : 10") never turn it into a receipt."""
+    plain = [_without_accents(normalize_text(line)) for line in ocr_text.splitlines()]
+    if _STILL_TO_PAY.search(" ".join(plain).casefold()):
+        return False
+    for line in plain:
+        folded = line.casefold()
+        if _STAMP_LINE.fullmatch(folded) and (not _DIGIT.search(folded) or _FULL_DATE.search(folded)):
+            return True
+        stamp = _CAPITAL_STAMP.search(line)
+        if stamp and not re.match(r"\s*:\s*\d", line[stamp.end():]):
+            return True
+    return False
 
 
 def has_payment_proof(ocr_text: str) -> bool:

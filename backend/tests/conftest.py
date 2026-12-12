@@ -1,16 +1,37 @@
+from io import BytesIO
+
 import pytest
+from PIL import Image
 
 from app.config import Settings
 from app.models import DocumentFields, Explanation, ProcedureMatch, ProcedureSource
 from app.orchestrator import AnalysisOrchestrator
 
 
+APP_KEY = "test-app-key"
+AUTH = {"X-App-Key": APP_KEY}
+# What the OCR step "reads": the numbers use French separators and a different date format
+# than the model's normalized fields, so the cross-check has real normalizing to do.
+OCR_TEXT = "STEG facture electricite. Montant a payer: 42,500 DT. Date limite: 20/12/2026."
+
+
+def make_png() -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (64, 48), (240, 240, 240)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 class FakeVision:
     def __init__(self) -> None:
         self.explain_calls = 0
+        self.ocr_text = OCR_TEXT
+        self.explanation = Explanation(
+            message="ادفع الفاتورة في شبّاك STEG.",
+            checklist=["تثبت من المبلغ وتاريخ الخلاص."],
+        )
 
     async def read(self, image: bytes, content_type: str) -> str:
-        return "sample utility bill text"
+        return self.ocr_text
 
     async def classify(self, text: str) -> DocumentFields:
         return DocumentFields(
@@ -25,18 +46,12 @@ class FakeVision:
 
     async def explain(self, fields: DocumentFields, steps: list[str]) -> Explanation:
         self.explain_calls += 1
-        return Explanation(
-            message="فاتورة STEG، الخلاص قبل 20 ديسمبر.",
-            checklist=["تثبت من المبلغ وتاريخ الخلاص."],
-        )
+        return self.explanation
 
 
 class FakeSpeech:
     async def transcribe(self, audio: bytes, content_type: str) -> str:
         return "قداش؟"
-
-    async def synthesize(self, text: str) -> bytes | None:
-        return b"fake-mp3"
 
 
 class FakeKnowledge:
@@ -60,7 +75,7 @@ class FakeKnowledge:
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(min_field_confidence=0.75)
+    return Settings(min_field_confidence=0.75, app_key=APP_KEY)
 
 
 @pytest.fixture

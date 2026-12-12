@@ -1,28 +1,69 @@
-import base64
-from datetime import datetime, timezone
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from typing import Callable
 from uuid import uuid4
 
 from .config import Settings
+from .derja import READ_ONLY_NOTICE, RETAKE_MESSAGES, build_key_sentence, is_receipt
 from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
     DocumentFields,
+    Explanation,
     ProcedureMatch,
     ProcedureSource,
+    RetakeReason,
     SavedPaper,
 )
+from .normalize import (
+    amount_in_text,
+    contains_contact_info,
+    deadline_in_text,
+    normalize_amount,
+    parse_date,
+)
 from .observability import measure_step
-from .providers import ProviderError, SpeechProvider, VisionProvider
+from .providers import ProviderError, TranscriptionProvider, VisionProvider
 
 
 TOOL_NAMES = ("capture", "read", "classify", "verify", "explain", "save_find")
-RETAKE_MESSAGE = "ما فهمتش مليح، عاود صوّر الورقة."
-UNSUPPORTED_MESSAGE = "ما نجمش نأكد الإجراء من مصدر رسمي، وما نحبش نخمن."
+MAX_LABEL_CHARS = 80
+MAX_CHECKLIST_ITEMS = 6
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class InMemoryArchive:
-    def __init__(self) -> None:
-        self._papers: dict[str, dict[str, SavedPaper]] = {}
+    """Per-session demo archive with a per-session cap, a TTL and a global session cap."""
+
+    def __init__(
+        self,
+        max_papers_per_session: int = 100,
+        ttl_seconds: int = 60 * 60,
+        max_sessions: int = 500,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self.max_papers_per_session = max_papers_per_session
+        self.ttl = timedelta(seconds=ttl_seconds)
+        self.max_sessions = max_sessions
+        self._clock = clock
+        # Both levels are ordered: oldest first, so expiry and eviction pop from the front.
+        self._papers: OrderedDict[str, OrderedDict[str, SavedPaper]] = OrderedDict()
+
+    def _bucket(self, owner_id: str) -> OrderedDict[str, SavedPaper] | None:
+        """The owner's papers with expired ones removed; None if they have none."""
+        bucket = self._papers.get(owner_id)
+        if bucket is None:
+            return None
+        cutoff = self._clock() - self.ttl
+        while bucket and next(iter(bucket.values())).created_at <= cutoff:
+            bucket.popitem(last=False)
+        if not bucket:
+            del self._papers[owner_id]
+            return None
+        return bucket
 
     def save(
         self,
@@ -33,18 +74,29 @@ class InMemoryArchive:
     ) -> SavedPaper:
         paper = SavedPaper(
             id=str(uuid4()),
-            created_at=datetime.now(timezone.utc),
+            created_at=self._clock(),
             fields=fields,
             recap=recap,
             sources=sources,
         )
-        self._papers.setdefault(owner_id, {})[paper.id] = paper
+        bucket = self._bucket(owner_id)
+        if bucket is None:
+            if len(self._papers) >= self.max_sessions:
+                for stale in list(self._papers):
+                    self._bucket(stale)  # drops expired papers and empty sessions
+                while len(self._papers) >= self.max_sessions:
+                    self._papers.popitem(last=False)  # least recently saved session
+            bucket = self._papers.setdefault(owner_id, OrderedDict())
+        self._papers.move_to_end(owner_id)
+        bucket[paper.id] = paper
+        while len(bucket) > self.max_papers_per_session:
+            bucket.popitem(last=False)
         return paper
 
     def search(self, owner_id: str, query: str = "") -> list[SavedPaper]:
         terms = query.casefold().split()
         matches = []
-        for paper in self._papers.get(owner_id, {}).values():
+        for paper in (self._bucket(owner_id) or {}).values():
             searchable = " ".join(
                 [
                     paper.fields.doc_type,
@@ -58,7 +110,8 @@ class InMemoryArchive:
         return sorted(matches, key=lambda paper: paper.created_at, reverse=True)
 
     def delete(self, owner_id: str, paper_id: str) -> bool:
-        return self._papers.get(owner_id, {}).pop(paper_id, None) is not None
+        bucket = self._bucket(owner_id)
+        return bucket is not None and bucket.pop(paper_id, None) is not None
 
 
 class AnalysisOrchestrator:
@@ -66,7 +119,7 @@ class AnalysisOrchestrator:
         self,
         settings: Settings,
         vision: VisionProvider,
-        speech: SpeechProvider,
+        speech: TranscriptionProvider,
         knowledge: ProcedureKnowledgeBase,
         archive: InMemoryArchive | None = None,
     ) -> None:
@@ -74,7 +127,11 @@ class AnalysisOrchestrator:
         self.vision = vision
         self.speech = speech
         self.knowledge = knowledge
-        self.archive = archive or InMemoryArchive()
+        self.archive = archive or InMemoryArchive(
+            settings.archive_max_papers_per_session,
+            settings.archive_ttl_s,
+            settings.archive_max_sessions,
+        )
 
     async def analyze(
         self,
@@ -107,81 +164,67 @@ class AnalysisOrchestrator:
             return image, content_type
 
         captured_image, captured_type = await run_tool("capture", capture)
-        text = await run_tool(
-            "read", lambda: self.vision.read(captured_image, captured_type)
-        )
-        if not text.strip():
-            return AnalyzeResponse(
-                outcome="retake",
-                retake=True,
-                message=RETAKE_MESSAGE,
-                confidence=0,
+        try:
+            text = await run_tool(
+                "read", lambda: self.vision.read(captured_image, captured_type)
             )
+            if not text.strip():
+                return self._retake("not_a_paper")
+            fields = await run_tool("classify", lambda: self.vision.classify(text))
+        except ProviderError as exc:
+            if exc.reason == "no_content":  # empty or safety-blocked answer
+                return self._retake("not_a_paper")
+            raise
 
-        fields = await run_tool("classify", lambda: self.vision.classify(text))
-        procedure = await run_tool("verify", lambda: self._verify(fields))
-        has_required_fields = bool(
-            fields.issuer and fields.amount and fields.deadline and fields.action
-        )
-        if (
-            not fields.readable
-            or not has_required_fields
-            or fields.confidence < self.settings.min_field_confidence
-        ):
-            return AnalyzeResponse(
-                outcome="retake",
-                retake=True,
-                message=RETAKE_MESSAGE,
-                fields=fields,
-                confidence=0,
-            )
+        validated, reason = self._validate(fields, text)
+        if validated is None:
+            return self._retake(reason or "blurry")
 
-        supported_type = (
-            fields.doc_type.casefold().replace(" ", "_") == "utility_bill"
-        )
-        if (
-            not supported_type
-            or procedure is None
-            or not procedure.verified
-            or not procedure.steps
-        ):
-            return AnalyzeResponse(
-                outcome="unsupported",
-                retake=False,
-                message=UNSUPPORTED_MESSAGE,
-                fields=fields,
-                confidence=0,
-            )
+        key_sentence = build_key_sentence(validated)
+        if is_receipt(validated.doc_type):
+            # Already paid: nothing to do, so no procedure lookup and no model-written extra.
+            message, checklist, sources, outcome = key_sentence, [], [], "answered"
+        else:
+            procedure = await run_tool("verify", lambda: self._verify(validated))
+            if procedure is not None and procedure.verified and procedure.steps:
+                message, checklist = key_sentence, []
+                try:
+                    explanation = await run_tool(
+                        "explain", lambda: self.vision.explain(validated, procedure.steps)
+                    )
+                except ProviderError:
+                    explanation = None  # still speak the key facts
+                extra = self._safe_explanation(explanation, len(key_sentence))
+                if extra is not None:
+                    if extra[0]:
+                        message = f"{key_sentence} {extra[0]}"
+                    checklist = extra[1]
+                outcome = "answered"
+                sources = [procedure.source]
+            else:
+                # No official steps for this paper, but the user still hears the facts.
+                message = f"{key_sentence} {READ_ONLY_NOTICE}"
+                checklist, sources, outcome = [], [], "read_only"
 
-        assert procedure is not None
-
-        async def explain():
-            result = await self.vision.explain(fields, procedure.steps)
-            audio_bytes = await self.speech.synthesize(result.message)
-            return result, audio_bytes
-
-        explanation, audio = await run_tool("explain", explain)
         paper: SavedPaper | None = None
         if consent_to_save:
             recap = (
-                f"{fields.doc_type} from {fields.issuer}; amount {fields.amount}; "
-                f"deadline {fields.deadline}. {fields.action}"
-            )
+                f"{validated.doc_type} from {validated.issuer}; amount {validated.amount}; "
+                + (f"date {validated.date}" if validated.date else f"deadline {validated.deadline}")
+                + f". {validated.action or ''}"
+            ).strip()
             paper = await run_tool(
-                "save_find",
-                lambda: self._save(owner_id, fields, recap, [procedure.source]),
+                "save_find", lambda: self._save(owner_id, validated, recap, sources)
             )
         return AnalyzeResponse(
             paper_id=paper.id if paper else None,
-            outcome="answered",
+            outcome=outcome,
             retake=False,
-            message=explanation.message,
-            fields=fields,
-            checklist=explanation.checklist,
-            sources=[procedure.source],
-            confidence=fields.confidence,
-            audio_base64=base64.b64encode(audio).decode("ascii") if audio else None,
-            audio_content_type="audio/mpeg" if audio else None,
+            message=message,
+            fields=validated,
+            checklist=checklist,
+            sources=sources,
+            confidence=validated.confidence,
         )
 
     async def transcribe(self, audio: bytes, content_type: str) -> str:
@@ -195,6 +238,74 @@ class AnalysisOrchestrator:
         async with measure_step(str(uuid4()), "save_find"):
             return self.archive.delete(owner_id, paper_id)
 
+    @staticmethod
+    def _retake(reason: RetakeReason) -> AnalyzeResponse:
+        # No extracted fields: the app must never speak low-confidence data.
+        return AnalyzeResponse(
+            outcome="retake",
+            retake=True,
+            reason=reason,
+            message=RETAKE_MESSAGES[reason],
+            fields=None,
+            confidence=0,
+        )
+
+    def _validate(
+        self, fields: DocumentFields, text: str
+    ) -> tuple[DocumentFields | None, RetakeReason | None]:
+        """Trust the model's fields only if they are confident, complete and in the OCR text."""
+        hint = fields.quality_issue
+        if not fields.readable or fields.confidence < self.settings.min_field_confidence:
+            return None, hint or "blurry"
+        # A receipt is already settled: its key date is the date printed on it, and it has
+        # no deadline. A bill needs a deadline. Complete key fields are never a retake,
+        # whatever the model said about blank paper or other papers in the frame.
+        receipt = is_receipt(fields.doc_type)
+        when = fields.date if receipt else fields.deadline
+        issuer = _clean_label(fields.issuer)
+        if not issuer or not fields.amount or not when:
+            return None, hint or "cut_off"
+
+        amount = normalize_amount(fields.amount)
+        if amount is None or not amount_in_text(amount, text):
+            return None, "numbers_not_clear"
+        if not deadline_in_text(when, text):
+            return None, "numbers_not_clear"
+        when = parse_date(when) or " ".join(when.split())[:60]
+        deadline, date = (None, when) if receipt else (when, None)
+
+        action = _clean_label(fields.action, limit=200)
+        return (
+            fields.model_copy(
+                update={
+                    "issuer": issuer,
+                    "amount": amount.text,
+                    "deadline": deadline,
+                    "date": date,
+                    "action": action,
+                }
+            ),
+            None,
+        )
+
+    def _safe_explanation(
+        self, explanation: Explanation | None, key_sentence_chars: int
+    ) -> tuple[str, list[str]] | None:
+        """Model text that is safe to speak, or None if it must be discarded."""
+        if explanation is None:
+            return None
+        texts = [explanation.message, *explanation.checklist]
+        if any(contains_contact_info(text) for text in texts):
+            return None
+        budget = self.settings.tts_max_chars - key_sentence_chars - 1
+        message = _fit_sentences(explanation.message, budget)
+        limit = self.settings.tts_max_chars
+        checklist = [
+            item for item in (" ".join(i.split()) for i in explanation.checklist)
+            if item and len(item) <= limit
+        ][:MAX_CHECKLIST_ITEMS]
+        return message, checklist
+
     async def _verify(self, fields: DocumentFields) -> ProcedureMatch | None:
         return self.knowledge.find(fields.doc_type, fields.issuer)
 
@@ -206,3 +317,23 @@ class AnalysisOrchestrator:
         sources: list[ProcedureSource],
     ) -> SavedPaper:
         return self.archive.save(owner_id, fields, recap, sources)
+
+
+def _clean_label(value: str | None, limit: int = MAX_LABEL_CHARS) -> str | None:
+    """Single-line text without contact details, or None."""
+    if not value:
+        return None
+    cleaned = " ".join(value.split())
+    if not cleaned or contains_contact_info(cleaned):
+        return None
+    return cleaned[:limit]
+
+
+def _fit_sentences(text: str, budget: int) -> str:
+    """Keep whole sentences within ``budget`` characters ('' if none fit)."""
+    text = " ".join(text.split())
+    if len(text) <= budget:
+        return text
+    head = text[: max(budget, 0)]
+    end = max(head.rfind(mark) for mark in ".!؟?")
+    return head[: end + 1] if end > 0 else ""

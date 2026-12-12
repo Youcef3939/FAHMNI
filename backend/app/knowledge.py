@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from .models import ProcedureMatch
@@ -17,8 +18,11 @@ class ProcedureKnowledgeBase:
         for entry in self._entries:
             if entry["doc_type"] != normalized_type:
                 continue
-            aliases = [alias.casefold() for alias in entry["issuer_aliases"]]
-            if normalized_issuer and not any(alias in normalized_issuer for alias in aliases):
+            # Whole-word match so "steg" does not match inside an unrelated name.
+            if not any(
+                re.search(rf"(?<!\w){re.escape(alias.casefold())}(?!\w)", normalized_issuer)
+                for alias in entry["issuer_aliases"]
+            ):
                 continue
             return ProcedureMatch.model_validate(
                 {

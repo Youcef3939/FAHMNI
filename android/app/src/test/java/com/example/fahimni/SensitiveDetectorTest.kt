@@ -51,4 +51,61 @@ class SensitiveDetectorTest {
         val noKeyword = SensitiveDetector.find(listOf(line("Tel"), line("12345678")))
         assertTrue(noKeyword.isEmpty())
     }
+
+    private fun hidden(vararg lines: String) = SensitiveDetector.find(lines.map { line(it) })
+
+    @Test
+    fun an_8_digit_cin_is_hidden_even_without_a_keyword() {
+        assertEquals(listOf(SensitiveLabel.NUMBER), hidden("01234567").map { it.label })
+        assertEquals(listOf("09876543"), hidden("Mr Exemple 09 876 543").map { it.value })
+        assertEquals(listOf(SensitiveLabel.CIN), hidden("CIN:01234567").map { it.label })
+        // Near the keyword it is always hidden, whatever it looks like.
+        assertEquals(listOf(SensitiveLabel.CIN), hidden("CIN 98123456").map { it.label })
+        assertEquals(listOf(SensitiveLabel.CIN), hidden("Carte d'identité 12122001").map { it.label })
+    }
+
+    @Test
+    fun a_phone_number_stays() {
+        assertTrue(hidden("98123456").isEmpty())
+        assertTrue(hidden("Service client 71 234 567").isEmpty())
+        assertTrue(hidden("Tél : 12345678").isEmpty())
+        assertTrue(hidden("+216 12345678").isEmpty())
+    }
+
+    @Test
+    fun a_date_stays() {
+        assertTrue(hidden("12122026").isEmpty())
+        assertTrue(hidden("Date limite 12-12-2026").isEmpty())
+        assertTrue(hidden("Echeance 20261212").isEmpty())
+        assertTrue(hidden("Solde a regler avant le 20/12/2026").isEmpty())
+    }
+
+    @Test
+    fun an_amount_stays() {
+        assertTrue(hidden("10000000 DT").isEmpty())
+        assertTrue(hidden("Montant 12345600").isEmpty())
+        assertTrue(hidden("Montant à payer 45,200 DT").isEmpty())
+        // On a line whose other numbers are hidden, the amount still stays.
+        assertEquals(listOf("004411"), hidden("Code 004411 Montant 45,200 DT").map { it.value })
+        assertEquals(1, hidden("Solde 1234,500 DT").size)  // a balance, not an amount to pay
+    }
+
+    @Test
+    fun a_bill_reference_is_hidden_only_if_it_could_be_a_cin() {
+        assertEquals(1, hidden("Référence 10457788").size)  // 8 digits alone: hidden, in doubt
+        assertTrue(hidden("Référence FAC-10457788").isEmpty())  // letters: not a CIN
+        assertTrue(hidden("Référence 1045778812345").isEmpty())  // longer than 8
+        assertTrue(hidden("Référence 1045 7788 1234").isEmpty())
+    }
+
+    @Test
+    fun a_bill_keeps_its_amount_and_deadline() {
+        val bill = listOf(
+            "Facture STEG N° 2026-00417", "Tél 71 234 567", "CIN 01234567", "28-12-2026",
+            "Total à payer : 45,200 DT", "Date limite de paiement 28/12/2026", "28122026",
+        ).map { line(it) }
+        val boxes = SensitiveDetector.find(bill).flatMap { it.boxes }
+        assertEquals(1, boxes.size)  // the CIN only
+    }
 }
+

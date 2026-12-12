@@ -227,6 +227,8 @@ Besides `outcome`, the response carries `doc_type` and `type_label` (both `null`
 - The first sentence of `message` (type, issuer, amount, deadline) is constructed in code from validated fields.
 - The model writes none of the spoken message of `/analyze`. A procedure without fixed wording gets the generic bill steps, and `checklist` is always empty.
 
+> **Non official:** the SONEDE, Topnet, Tunisie Telecom and Ooredoo steps come from public press, third-party sites or the App Store, not from a company procedure page. Their records carry `"official": false` and the app says so aloud. Only the STEG steps come from the company's own site.
+>
 > The bundled STEG utility-bill procedure is based on the official payment instructions linked in the JSON record and was reviewed on 2026-12-11. Recheck the page before using it with real users.
 
 ---

@@ -11,6 +11,7 @@
     ],
     "_placeholder": "PLACEHOLDER: bill_label_derja and spoken_derja must be checked by a native Derja speaker before release.",
     "bill_label_derja": "فاتورة ضو",
+    "official": true,
     "spoken_derja": "تنجم تخلّص في شبابيك الستاغ، بالشيك ولا بالفلوس الحاضرة. وإذا كنت مشترك في الاقتطاع المباشر، الستاغ تقول إلي الفاتورة تتقصّ بعد عشرة أيام من وقت ما توصلك، كان ما فمّاش اعتراض.",
     "source": {
       "title": "Comment payer votre facture ? — STEG",
@@ -37,7 +38,8 @@
       "If the high consumption comes from a leak, ask for a reduction within 15 days of the payment deadline."
     ],
     "bill_label_derja": "فاتورة ماء",
-    "spoken_derja": "تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. وإذا ما تنجّمش تخلّص الكل، امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع.",
+    "official": false,
+    "spoken_derja": "تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. وإذا ما تنجّمش تخلّص الكل، امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
     "step_sources": [
       "https://managers.tn/2025/07/17/la-sonede-lance-le-paiement-electronique-tpe/",
       "https://www.webdo.tn/fr/actualite/national/apres-la-steg-et-les-grandes-surfaces-la-sonede-n-accepte-plus-les-anciens-cheques/219405/",
@@ -67,7 +69,8 @@
       "If you cannot pay, contact Topnet on the number printed on the bill."
     ],
     "bill_label_derja": "فاتورة انترنت",
-    "spoken_derja": "تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "official": false,
+    "spoken_derja": "تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
     "source_urls": [
       "https://www.tuniscope.com/article/369220/actualites/tunisie/topnet-s-associe-a-la-poste-tunisienne-pour-enrichir-ses-canaux-de-paiements-digitaux-via-l-application-d17-et-dans-les-bureaux-de-poste-315617",
       "https://www.tuniscope.com/article/390025/business/services/topnet-et-monetique-tunisie-signent-un-partenariat-pour-l-integration-du-paiement-des-factures-topnet-sur-la-plateforme-paysmart-544412"
@@ -92,7 +95,8 @@
       "If you cannot pay, contact Tunisie Telecom on the number printed on the bill."
     ],
     "bill_label_derja": "فاتورة تيليفون",
-    "spoken_derja": "تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "official": false,
+    "spoken_derja": "تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
     "source_urls": [
       "https://www.tuniscope.com/article/313576/tech/telephone/tunisie-telecom-simplifie-l-acces-a-ses-services-pour-satisfaire-les-besoins-de-ses-clients-122719",
       "https://businessnews.com.tn/?p=1101498"
@@ -115,7 +119,8 @@
       "If you cannot pay, contact Ooredoo on the number printed on the bill."
     ],
     "bill_label_derja": "فاتورة تيليفون",
-    "spoken_derja": "تنجم تخلّص بتطبيق ماي أوريدو. وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "official": false,
+    "spoken_derja": "تنجم تخلّص بتطبيق ماي أوريدو. وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
     "source_urls": [
       "https://apps.apple.com/tn/app/my-ooredoo-tunisie/id660201301?l=fr-FR"
     ],

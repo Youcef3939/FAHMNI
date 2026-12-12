@@ -172,10 +172,10 @@
     <string name="answer_overdue_contact">الأجل هذا فات. اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل.</string>
     <!-- Payment places: the first part of the verified spoken_derja of backend/app/data/procedures.json. -->
     <string name="where_steg">تنجم تخلّص في شبابيك الستاغ.</string>
-    <string name="where_sonede">تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت.</string>
-    <string name="where_topnet">تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت.</string>
-    <string name="where_tunisie_telecom">تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم.</string>
-    <string name="where_ooredoo">تنجم تخلّص بتطبيق ماي أوريدو.</string>
+    <string name="where_sonede">تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>
+    <string name="where_topnet">تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>
+    <string name="where_tunisie_telecom">تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>
+    <string name="where_ooredoo">تنجم تخلّص بتطبيق ماي أوريدو. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>
     <string name="amount_dinars">%1$s دينار</string>
     <string name="amount_dinars_millimes">%1$s دينار و %2$s مليم</string>
     <string name="amount_euros">%1$s أورو</string>

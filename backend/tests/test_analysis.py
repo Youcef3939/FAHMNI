@@ -647,7 +647,7 @@ async def test_sonede_bill_is_answered_with_the_verified_steps_and_source(
 # PLACEHOLDER WORDING: the SONEDE Derja below must be checked by a native Derja speaker.
 SONEDE_SPOKEN = (
     "تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. وإذا ما تنجّمش تخلّص الكل، "
-    "امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع."
+    "امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة."
 )
 
 
@@ -777,7 +777,7 @@ TELECOM = {
     "Topnet": (
         "topnet", "فاتورة انترنت", "توبنات",
         "تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. "
-        "وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        "وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
         [
             "https://www.tuniscope.com/article/369220/actualites/tunisie/topnet-s-associe-a-la-poste-tunisienne-pour-enrichir-ses-canaux-de-paiements-digitaux-via-l-application-d17-et-dans-les-bureaux-de-poste-315617",
             "https://www.tuniscope.com/article/390025/business/services/topnet-et-monetique-tunisie-signent-un-partenariat-pour-l-integration-du-paiement-des-factures-topnet-sur-la-plateforme-paysmart-544412",
@@ -786,7 +786,7 @@ TELECOM = {
     "Tunisie Telecom": (
         "tunisie telecom", "فاتورة تيليفون", "تونس تيليكوم",
         "تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. "
-        "وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        "وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
         [
             "https://www.tuniscope.com/article/313576/tech/telephone/tunisie-telecom-simplifie-l-acces-a-ses-services-pour-satisfaire-les-besoins-de-ses-clients-122719",
             "https://businessnews.com.tn/?p=1101498",
@@ -795,7 +795,7 @@ TELECOM = {
     "Ooredoo": (
         "ooredoo", "فاتورة تيليفون", "أوريدو",
         "تنجم تخلّص بتطبيق ماي أوريدو. "
-        "وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        "وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع. هاذا موش من مصدر رسمي، ثبّت مع الشركة.",
         ["https://apps.apple.com/tn/app/my-ooredoo-tunisie/id660201301?l=fr-FR"],
     ),
 }

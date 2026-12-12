@@ -1,0 +1,248 @@
+package com.example.fahimni
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.media.ExifInterface
+import android.util.Log
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
+import java.io.FileOutputStream
+import java.text.Normalizer
+
+// ---------------------------------------------------------------------------------------------
+// Detection: plain Kotlin (no Android types), so it can be unit-tested.
+// ---------------------------------------------------------------------------------------------
+
+enum class SensitiveLabel { RIB, CARD, CIN, NUMBER }
+
+data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val height get() = bottom - top
+}
+
+class Word(val text: String, val box: Box)
+
+class TextLine(val words: List<Word>) {
+    val text get() = words.joinToString(" ") { it.text }
+}
+
+/** A sensitive value. [value] stays in memory only: toString() never shows it (so it cannot reach logs). */
+class Finding(val label: SensitiveLabel, val value: String, val boxes: List<Box>) {
+    override fun toString() = "Finding($label)"
+}
+
+object SensitiveDetector {
+
+    private val keywordRegex =
+        Regex("""\b(rib|iban|carte|code|mot\s+de\s+passe|solde)\b""")
+    private val cinKeywordRegex = Regex("""\b(cin|id|identite)\b""")
+
+    /** [lines] are in reading order. */
+    fun find(lines: List<TextLine>): List<Finding> {
+        val findings = mutableListOf<Finding>()
+        for ((index, line) in lines.withIndex()) {
+            val used = BooleanArray(line.words.size)
+
+            // RIB: 20 digits, spaces or dashes allowed between groups.
+            findRuns(line, 20, used, { true }) { value, boxes ->
+                findings += Finding(SensitiveLabel.RIB, value, boxes)
+            }
+            // Card: 16 digits, only if the Luhn check passes.
+            findRuns(line, 16, used, ::luhnValid) { value, boxes ->
+                findings += Finding(SensitiveLabel.CARD, value, boxes)
+            }
+            // CIN: 8 digits, only with CIN / ID / Identité on this line or the previous one.
+            val cinWord = cinKeywordRegex.containsMatchIn(normalize(line.text)) ||
+                (index > 0 && cinKeywordRegex.containsMatchIn(normalize(lines[index - 1].text)))
+            if (cinWord) {
+                findRuns(line, 8, used, { true }) { value, boxes ->
+                    findings += Finding(SensitiveLabel.CIN, value, boxes)
+                }
+            }
+            // Any other digits on a line with RIB, IBAN, Carte, Code, Mot de passe or Solde.
+            val keyword = keywordRegex.find(normalize(line.text))?.value
+            if (keyword != null) {
+                val rest = line.words.indices.filter { i -> !used[i] && line.words[i].text.any { it.isDigit() } }
+                if (rest.isNotEmpty()) {
+                    val label = when {
+                        keyword == "rib" || keyword == "iban" -> SensitiveLabel.RIB
+                        keyword == "carte" -> SensitiveLabel.CARD
+                        else -> SensitiveLabel.NUMBER
+                    }
+                    findings += Finding(
+                        label,
+                        rest.joinToString(" ") { line.words[it].text },
+                        rest.map { line.words[it].box },
+                    )
+                }
+            }
+        }
+        return findings
+    }
+
+    /**
+     * Looks for consecutive digit words (dash words allowed in between) holding exactly [target]
+     * digits and accepted by [accept]. Words already [used] are skipped; matches are marked used.
+     */
+    private fun findRuns(
+        line: TextLine,
+        target: Int,
+        used: BooleanArray,
+        accept: (String) -> Boolean,
+        onMatch: (value: String, boxes: List<Box>) -> Unit,
+    ) {
+        val words = line.words
+        var start = 0
+        while (start < words.size) {
+            if (used[start] || !isDigitWord(words[start].text)) { start++; continue }
+            val digits = StringBuilder()
+            var end = start
+            var matched = false
+            while (end < words.size && !used[end] && (isDigitWord(words[end].text) || isDash(words[end].text))) {
+                digits.append(words[end].text.filter { it.isDigit() })
+                if (digits.length == target && isDigitWord(words[end].text) && accept(digits.toString())) {
+                    matched = true
+                    break
+                }
+                if (digits.length > target) break
+                end++
+            }
+            if (matched) {
+                val boxes = (start..end).filter { isDigitWord(words[it].text) }.map { words[it].box }
+                (start..end).forEach { used[it] = true }
+                onMatch(digits.toString(), boxes)
+                start = end + 1
+            } else {
+                start++
+            }
+        }
+    }
+
+    private fun isDigitWord(text: String) =
+        text.any { it.isDigit() } && text.all { it.isDigit() || it == '-' || it == '–' }
+
+    private fun isDash(text: String) = text.isNotEmpty() && text.all { it == '-' || it == '–' }
+
+    /** Luhn check (card numbers). */
+    fun luhnValid(digits: String): Boolean {
+        if (digits.isEmpty() || !digits.all { it.isDigit() }) return false
+        var sum = 0
+        for ((i, c) in digits.reversed().withIndex()) {
+            var d = c.digitToInt()
+            if (i % 2 == 1) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+        }
+        return sum % 10 == 0
+    }
+
+    /** Lower case, accents removed, so "Identité" matches "identite". */
+    private fun normalize(text: String) =
+        Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Masking: reads the photo, finds sensitive values, paints them black on a copy, saves the copy.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Hides sensitive numbers on the phone, before anything is uploaded.
+ * The original photo is never changed and never meant to be uploaded: only the masked copy is.
+ * Values are never logged.
+ */
+class SensitiveMasker {
+
+    /** [maskedFile] is the JPEG to upload. [findings] hold the real values: keep them in memory only. */
+    class Result(val maskedFile: File, val findings: List<Finding>) {
+        val labels: List<SensitiveLabel> get() = findings.map { it.label }.distinct()
+    }
+
+    /** Returns null if anything fails: then there is no masked file, so nothing can be uploaded. */
+    fun mask(photo: File, output: File): Result? {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = decodeUpright(photo) ?: return null
+            val text = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
+            val findings = SensitiveDetector.find(toLines(text))
+
+            val canvas = Canvas(bitmap)
+            val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+            for (finding in findings) {
+                for (box in finding.boxes) {
+                    val pad = maxOf(PAD_MIN_PX, (box.height * PAD_FRACTION).toInt())
+                    canvas.drawRect(
+                        (box.left - pad).toFloat(), (box.top - pad).toFloat(),
+                        (box.right + pad).toFloat(), (box.bottom + pad).toFloat(), paint,
+                    )
+                }
+            }
+            val saved = FileOutputStream(output).use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+            if (!saved) { output.delete(); return null }
+
+            val result = Result(output, findings)
+            Log.d(TAG, "Masked ${findings.size} value(s): ${result.labels}")  // labels only
+            return result
+        } catch (e: Exception) {
+            Log.w(TAG, "Masking failed: ${e.javaClass.simpleName}")
+            output.delete()
+            return null
+        } finally {
+            recognizer.close()
+            bitmap?.recycle()
+        }
+    }
+
+    /** Decodes a mutable bitmap (not larger than [MAX_SIDE_PX]), turned upright using the EXIF tag. */
+    private fun decodeUpright(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_SIDE_PX) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }
+        val decoded = BitmapFactory.decodeFile(file.path, options) ?: return null
+
+        val degrees = when (ExifInterface(file.path)
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return decoded
+        val rotated = Bitmap.createBitmap(
+            decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(degrees) }, true,
+        )
+        if (rotated !== decoded) decoded.recycle()
+        if (rotated.isMutable) return rotated
+        return rotated.copy(Bitmap.Config.ARGB_8888, true).also { rotated.recycle() }
+    }
+
+    /** ML Kit result as plain lines of words. A word without its own box uses its line's box. */
+    private fun toLines(text: Text): List<TextLine> =
+        text.textBlocks.flatMap { block ->
+            block.lines.map { line ->
+                TextLine(line.elements.mapNotNull { element ->
+                    val rect = element.boundingBox ?: line.boundingBox ?: return@mapNotNull null
+                    Word(element.text, Box(rect.left, rect.top, rect.right, rect.bottom))
+                })
+            }
+        }
+
+    private companion object {
+        const val TAG = "SensitiveMasker"
+        const val MAX_SIDE_PX = 3000
+        const val JPEG_QUALITY = 92
+        const val PAD_MIN_PX = 4          // black boxes are a little bigger than the text
+        const val PAD_FRACTION = 0.2f     // ... by 20% of the text height
+    }
+}

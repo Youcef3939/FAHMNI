@@ -16,6 +16,26 @@ The FastAPI backend lives in `backend/`.
 | `POST /intent` | Raw audio body + `X-Consent-To-Process: true` → transcript and matched intent (Groq Whisper). |
 | `GET /papers`, `DELETE /papers/{paper_id}` | Search or delete papers saved with consent during the current session. |
 
+### Android app
+
+The Android Studio project is in `android/`. It scans and masks documents on-device before sending the masked JPEG to `POST /analyze`, then sends the returned text to `POST /tts`. The Android client omits the optional TTS `provider`, so the backend's `TTS_PROVIDER` and `TTS_FALLBACK` settings control the voice service.
+
+Use Android Studio with JDK 17 or newer and Android SDK 37. In `android/local.properties` (ignored by Git), set:
+
+```properties
+BACKEND_URL=https://your-backend-host
+APP_KEY=the-same-value-as-backend-APP_KEY
+```
+
+Never commit `local.properties` or a real key. `APP_KEY` is packaged into the app and can be extracted from an APK, so it is only a development gate—not a production authentication secret. Use HTTPS for the backend URL.
+
+Run the Android unit tests from PowerShell:
+
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest
+```
+
 `/analyze` no longer returns audio. The app takes `message` (and each `checklist` item) and sends it to `/tts`. A speech failure therefore never affects `/analyze`.
 
 ### `/analyze` outcomes
@@ -49,9 +69,9 @@ Never commit credentials: `.env` and `.env.*` are ignored, `.env.example` is the
 
 ### Consent text
 
-The app must show this before the first scan and only then send `X-Consent-To-Process: true`. Name every speech provider the server can use: `TTS_PROVIDER` and the ones in `TTS_FALLBACK` (default: ElevenLabs), because a fallback sends the text to the next provider.
+The Android app must show its consent prompt before the first scan and only then send `X-Consent-To-Process: true`. The photo goes to Google Gemini; the returned sentence goes to the configured TTS provider and any configured fallback. The Android app currently does not upload voice recordings; if a client later uses `/intent`, it must disclose that recordings go to Groq Whisper.
 
-> To read your paper, your photo is sent to **Google Gemini**. When you speak a command, your voice recording is sent to **Groq** to turn it into text. The sentence read aloud to you is sent to **ElevenLabs** (or **Microsoft Azure** / **Google Gemini**, depending on the server setting) to create the voice. Nothing is saved unless you choose to save the paper.
+> To read your paper, your masked photo is sent to **Google Gemini**. The sentence read aloud to you is sent to the speech provider configured on the server (**ElevenLabs**, **Microsoft Azure**, or **Google Gemini**; a configured fallback may also receive the sentence). The Android app does not upload voice recordings. The backend does not save the photo; offline papers can be saved encrypted on your device if you choose.
 
 ### Privacy and limits
 

@@ -11,6 +11,7 @@ enum class Buzz(val timings: LongArray) {
     ONE(longArrayOf(0, 80)),
     TWO(longArrayOf(0, 80, 100, 80)),
     LONG(longArrayOf(0, 500)),
+    OFFLINE(longArrayOf(0, 250, 150, 250)),  // the app has fallen back to offline
 }
 
 /** Vibration to confirm an action. */

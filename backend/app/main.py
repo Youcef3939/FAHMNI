@@ -292,7 +292,8 @@ def create_app(
                 str(uuid4()), "tts", provider=provider.name, chars=len(text)
             ):
                 audio, content_type = await asyncio.wait_for(
-                    tts_service.synthesize(text, provider), config.tts_timeout_s
+                    tts_service.synthesize(text, provider, cache=payload.cache),
+                    config.tts_timeout_s,
                 )
         except asyncio.TimeoutError:
             raise ApiError(

@@ -59,6 +59,26 @@ class SpeechHelper(context: Context, onReady: (Boolean) -> Unit = {}) {
         if (result != TextToSpeech.SUCCESS) finish()
     }
 
+    /**
+     * Like [speak], with an Arabic voice that is installed on the phone and needs no connection, so the text is
+     * not sent anywhere. False if there is no such voice: then nothing is said.
+     */
+    fun speakOnDevice(text: String, whenDone: (() -> Unit)? = null): Boolean {
+        val before = runCatching { tts.voice }.getOrNull()
+        val local = runCatching {
+            tts.voices.orEmpty()
+                .filter {
+                    it.locale.language == "ar" && !it.isNetworkConnectionRequired &&
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
+                }
+                .minByOrNull { it.name }  // always the same one
+        }.getOrNull() ?: return false
+        if (tts.setVoice(local) != TextToSpeech.SUCCESS) return false
+        speak(text, whenDone)
+        before?.let { tts.setVoice(it) }  // the voice is taken when speak() is called
+        return true
+    }
+
     /** Stops speaking now. No callback is called. */
     fun stop() {
         onDone = null

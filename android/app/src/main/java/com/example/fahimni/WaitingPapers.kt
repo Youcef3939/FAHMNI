@@ -1,6 +1,8 @@
 package com.example.fahimni
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.security.crypto.EncryptedFile
@@ -10,11 +12,12 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * What is saved on the phone, encrypted (EncryptedFile, AES-256) in the app's private storage. Two things:
+ * What is saved on the phone, encrypted (EncryptedFile, AES-256) in the app's private storage, never on
+ * external storage. Per paper, under one id (see [PaperFiles]):
  *
- * - paper_<time>.enc: a masked photo waiting for the connection (offline, after a yes). Deleted once read.
- * - paper_<time>.meta: a record of "my papers" (after a yes): fields only, see [SavedPaper]. The reminders
- *   are tied to it. A photo and a record of the same paper share the id.
+ * - the masked photo: of a saved paper (after a yes, made smaller), and/or waiting for the connection
+ *   (offline, after a yes). Never the original.
+ * - a record of "my papers" (after a yes): fields only, see [SavedPaper]. The reminders are tied to it.
  *
  * Nothing is stored in clear text here.
  */
@@ -22,30 +25,70 @@ class WaitingPapers(private val context: Context) {
 
     private val dir = File(context.filesDir, "waiting").apply { mkdirs() }
 
+    private val store = PaperFiles(dir) { id ->
+        ReminderScheduler.cancel(context, id)
+        NotificationManagerCompat.from(context).cancel(id.hashCode())
+    }
+
     private val masterKey by lazy {
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
     }
 
-    // ---- Photos waiting for the connection ---------------------------------------------------
+    // ---- Photos ------------------------------------------------------------------------------
 
-    /** Waiting papers, oldest first. */
-    fun files(): List<File> =
-        dir.listFiles { f -> f.name.endsWith(PHOTO_SUFFIX) }?.sortedBy { it.name } ?: emptyList()
+    /** Photos waiting for the connection, oldest first. */
+    fun files(): List<File> = store.waiting()
 
     fun count() = files().size
 
-    /** Encrypts a copy of [maskedJpeg] into private storage. Returns the paper's id, or null if it failed. */
+    /** Encrypts a copy of [maskedJpeg] to be read later. Returns the paper's id, or null if it failed. */
     fun save(maskedJpeg: File, id: String = newId()): String? {
-        val target = File(dir, "$id$PHOTO_SUFFIX")
-        return try {
-            target.delete()
-            encrypted(target).openFileOutput().use { out ->
-                maskedJpeg.inputStream().use { it.copyTo(out) }
+        val saved = store.storePhoto(id, readLater = true) { target ->
+            encrypted(target).openFileOutput().use { out -> maskedJpeg.inputStream().use { it.copyTo(out) } }
+        }
+        if (!saved) Log.w(TAG, "Saving failed")
+        return id.takeIf { saved }
+    }
+
+    /**
+     * The photo of saved paper [id]: [maskedJpeg] made smaller and encrypted as it is written, so no other
+     * clear copy exists. [readLater]: this same file also waits to be read online.
+     */
+    fun savePhoto(maskedJpeg: File, id: String, readLater: Boolean): Boolean {
+        val saved = store.storePhoto(id, readLater) { target ->
+            val bitmap = checkNotNull(smallBitmap(maskedJpeg))
+            try {
+                encrypted(target).openFileOutput().use {
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, PHOTO_QUALITY, it))
+                }
+            } finally {
+                bitmap.recycle()
             }
-            id
+        }
+        if (!saved) Log.w(TAG, "Saving the photo failed")
+        return saved
+    }
+
+    private fun smallBitmap(jpeg: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(jpeg.path, bounds)
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight) }
+        val decoded = BitmapFactory.decodeFile(jpeg.path, options) ?: return null
+        val (width, height) = fittedSize(decoded.width, decoded.height)
+        val small = Bitmap.createScaledBitmap(decoded, width, height, true)
+        if (small !== decoded) decoded.recycle()
+        return small
+    }
+
+    /** The photo of paper [id], decrypted in memory only. Null if there is none or it cannot be read. */
+    fun photo(id: String): Bitmap? {
+        val file = store.photo(id)
+        if (!file.exists()) return null
+        return try {
+            val bytes = encrypted(file).openFileInput().use { it.readBytes() }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (e: Exception) {
-            Log.w(TAG, "Saving failed: ${e.javaClass.simpleName}")
-            target.delete()
+            Log.w(TAG, "Reading the photo failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -62,32 +105,26 @@ class WaitingPapers(private val context: Context) {
         false
     }
 
-    /** Deletes a photo only: the record of the paper, if any, and its reminders stay. */
-    fun deletePhoto(paper: File) {
-        paper.delete()
-    }
+    /** A photo that cannot be read: it is deleted. */
+    fun deletePhoto(paper: File) = store.deletePhoto(paper.nameWithoutExtension)
 
-    fun deletePhotos() = files().forEach { it.delete() }
+    /** [paper] has been read online. [keep] false: its photo is deleted even if the paper is saved. */
+    fun stopWaiting(paper: File, keep: Boolean) = store.stopWaiting(paper.nameWithoutExtension, keep)
+
+    /** "Delete the waiting papers": the saved papers and their photos stay. */
+    fun stopWaitingAll() = store.stopWaitingAll()
 
     // ---- My papers ---------------------------------------------------------------------------
 
-    /** Deletes one paper: its record, its reminders, its notification and its waiting photo. */
-    fun delete(id: String) {
-        ReminderScheduler.cancel(context, id)
-        NotificationManagerCompat.from(context).cancel(id.hashCode())
-        File(dir, "$id$RECORD_SUFFIX").delete()
-        File(dir, "$id$PHOTO_SUFFIX").delete()
-    }
+    /** Deletes one paper: its record, its photo, its reminders and its notification. */
+    fun delete(id: String) = store.delete(id)
 
-    /** Delete all: every record, every reminder, every waiting photo. */
-    fun deleteAll() {
-        recordIds().forEach { delete(it) }
-        deletePhotos()
-    }
+    /** Delete all: every record, every photo, every reminder and notification. */
+    fun deleteAll() = store.deleteAll()
 
     /** Stores a record, encrypted, replacing the one with the same id. False if it failed. */
     fun saveRecord(paper: SavedPaper): Boolean {
-        val target = File(dir, "${paper.id}$RECORD_SUFFIX")
+        val target = store.record(paper.id)
         return try {
             val json = JSONObject()
                 .put("type", paper.type ?: JSONObject.NULL)
@@ -109,7 +146,7 @@ class WaitingPapers(private val context: Context) {
     }
 
     fun record(id: String): SavedPaper? {
-        val file = File(dir, "$id$RECORD_SUFFIX")
+        val file = store.record(id)
         if (!file.exists()) return null
         return try {
             val json = JSONObject(encrypted(file).openFileInput().use { String(it.readBytes(), Charsets.UTF_8) })
@@ -137,11 +174,7 @@ class WaitingPapers(private val context: Context) {
     }
 
     /** Every record, newest first. */
-    fun records(): List<SavedPaper> = newestFirst(recordIds().mapNotNull { record(it) })
-
-    private fun recordIds(): List<String> =
-        dir.listFiles { f -> f.name.endsWith(RECORD_SUFFIX) }?.map { it.name.removeSuffix(RECORD_SUFFIX) }
-            ?: emptyList()
+    fun records(): List<SavedPaper> = newestFirst(store.recordIds().mapNotNull { record(it) })
 
     private fun encrypted(file: File) = EncryptedFile.Builder(
         context, file, masterKey, EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB,
@@ -151,7 +184,6 @@ class WaitingPapers(private val context: Context) {
         fun newId() = "paper_${System.currentTimeMillis()}"
 
         private const val TAG = "WaitingPapers"
-        private const val PHOTO_SUFFIX = ".enc"
-        private const val RECORD_SUFFIX = ".meta"
+        private const val PHOTO_QUALITY = 80
     }
 }

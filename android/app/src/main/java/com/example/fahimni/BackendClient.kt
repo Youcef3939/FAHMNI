@@ -28,7 +28,8 @@ class AskAnswer(val answer: String, val grounded: Boolean) {
 sealed interface OnlineOutcome {
     /** outcome "answered" or "read_only": [message] is spoken. */
     class Answer(
-        val message: String, val fields: AnswerFields? = null, val checklist: List<String> = emptyList(),
+        val message: String, val fields: AnswerFields? = null,
+        val steps: List<String> = emptyList(),  // the verified steps of the procedure, for /ask
     ) : OnlineOutcome
 
     /** outcome "retake": [reason] is too_dark, blurry, cut_off, numbers_not_clear or not_a_paper. */
@@ -108,7 +109,7 @@ class BackendClient {
                 logAnalyze(json)
                 when (json.text("outcome")) {
                     "answered", "read_only" ->
-                        json.text("message")?.let { OnlineOutcome.Answer(it, answerFields(json), checklist(json)) }
+                        json.text("message")?.let { OnlineOutcome.Answer(it, answerFields(json), steps(json)) }
                             ?: OnlineOutcome.Failed
                     "retake" -> OnlineOutcome.Retake(json.text("reason"), json.text("message"))
                     else -> OnlineOutcome.Failed
@@ -151,7 +152,10 @@ class BackendClient {
         return try {
             call("intent", request) { response ->
                 val json = JSONObject(response.body?.string() ?: throw BackendException(response.code, "empty_body"))
-                Heard(VoiceIntent.fromWire(json.text("intent")), json.text("transcript").orEmpty().trim())
+                Heard(
+                    VoiceIntent.fromWire(json.text("intent")), json.text("transcript").orEmpty().trim(),
+                    affirmed = json.optBoolean("affirmed", false),
+                )
             }
         } catch (e: BackendException) {
             throw e
@@ -210,8 +214,8 @@ class BackendClient {
         Log.d(TAG, "analyze outcome=${json.text("outcome")} reason=${json.text("reason")} fields=$filled")
     }
 
-    private fun checklist(json: JSONObject): List<String> {
-        val items = json.optJSONArray("checklist") ?: return emptyList()
+    private fun steps(json: JSONObject): List<String> {
+        val items = json.optJSONArray("steps") ?: return emptyList()
         return (0 until items.length()).mapNotNull { items.optString(it).trim().takeIf(String::isNotEmpty) }
     }
 

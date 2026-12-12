@@ -1,5 +1,6 @@
 package com.example.fahimni
 
+import java.util.Calendar
 import java.util.TimeZone
 
 // ---------------------------------------------------------------------------------------------
@@ -233,6 +234,14 @@ class PaperSpeaker(
             ?: paper.deadline?.let { NumberFilter.clean(it, masked) }?.takeIf { it.isNotEmpty() }
 
     private fun spoken(d: Deadline) = "${d.day} ${months[d.month - 1]} ${d.year}"
+
+    /** The day of [millis], as it is said. */
+    internal fun day(millis: Long): String {
+        val date = Calendar.getInstance(zone).apply { timeInMillis = millis }
+        return spoken(
+            Deadline(date.get(Calendar.DAY_OF_MONTH), date.get(Calendar.MONTH) + 1, date.get(Calendar.YEAR)),
+        )
+    }
 
     private fun iso(d: Deadline) = "%04d-%02d-%02d".format(java.util.Locale.ROOT, d.year, d.month, d.day)
 

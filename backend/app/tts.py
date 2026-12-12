@@ -320,12 +320,15 @@ class TTSService:
                 chain.append(candidate)
         return chain
 
-    async def synthesize(self, text: str, provider: TTSProvider) -> tuple[bytes, str]:
+    async def synthesize(
+        self, text: str, provider: TTSProvider, *, cache: bool = True
+    ) -> tuple[bytes, str]:
         """Speak ``text`` (normalized for speech).
 
         A transient provider error is retried once, then the fallbacks are used. A provider that
         has a fallback after it is also abandoned after ``tts_provider_timeout_s``, retry included.
-        The last provider is only bounded by the caller's overall deadline.
+        The last provider is only bounded by the caller's overall deadline. With ``cache`` off, the
+        audio is neither read from nor written to the disk cache.
         """
         # Pronunciation overrides first (audio only), then digits and symbols become Arabic words.
         # The cache key and the providers see only this final audio text.
@@ -334,7 +337,9 @@ class TTSService:
         last_error: ProviderError | None = None
         for position, candidate in enumerate(chain):
             key = self.cache.key(candidate.name, candidate.voice, candidate.model, text)
-            cached = await asyncio.to_thread(self.cache.get, key, candidate.extension)
+            cached = (
+                await asyncio.to_thread(self.cache.get, key, candidate.extension) if cache else None
+            )
             if cached is not None:
                 return cached, candidate.content_type
             limit = self.settings.tts_provider_timeout_s if position < len(chain) - 1 else None
@@ -349,7 +354,8 @@ class TTSService:
                     raise
                 last_error = exc
                 continue
-            await asyncio.to_thread(self.cache.put, key, candidate.extension, audio)
+            if cache:
+                await asyncio.to_thread(self.cache.put, key, candidate.extension, audio)
             if candidate is not provider:
                 logger.warning("tts fallback used provider=%s instead of %s", candidate.name, provider.name)
             return audio, candidate.content_type

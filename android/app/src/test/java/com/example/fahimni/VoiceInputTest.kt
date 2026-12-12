@@ -21,6 +21,26 @@ class VoiceInputTest {
     }
 
     @Test
+    fun yes_said_with_the_command_being_asked_about_is_a_yes() {
+        val share = VoiceIntent.SHARE
+        val deleteAll = VoiceIntent.DELETE_ALL
+        assertEquals(YesNoStep.YES, yesNoStep(share, 0, affirmed = true, asked = share))
+        assertEquals(YesNoStep.YES, yesNoStep(deleteAll, 1, affirmed = true, asked = deleteAll))
+    }
+
+    @Test
+    fun a_command_without_yes_or_about_something_else_is_not_a_yes() {
+        val share = VoiceIntent.SHARE
+        val deleteAll = VoiceIntent.DELETE_ALL
+        // "امسح الكل" alone never confirms a deletion.
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(deleteAll, 0, affirmed = false, asked = deleteAll))
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(share, 0, affirmed = false, asked = share))
+        // "آه ابعثها" to a delete question, or "آه امسح الكل" to deleting one paper.
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(share, 0, affirmed = true, asked = deleteAll))
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(deleteAll, 0, affirmed = true, asked = null))
+    }
+
+    @Test
     fun the_saved_papers_intents_become_their_commands() {
         val commands = mapOf(
             "my_papers" to VoiceCommand.MY_PAPERS,

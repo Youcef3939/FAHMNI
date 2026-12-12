@@ -71,6 +71,18 @@ fun PaperSpeaker.line(paper: SavedPaper): String {
     return parts.joinToString("، ")
 }
 
+/** What TalkBack says for the photo of a saved paper: type, issuer and a date. */
+fun PaperSpeaker.photoDescription(paper: SavedPaper): String {
+    val facts = paper.facts()
+    val parts = mutableListOf(say(R.string.photo_of, typeLabel(facts)))
+    issuerName(facts, emptyList())?.let { parts += say(R.string.photo_from, it) }
+    // The deadline; without one (and on a receipt, where there is none), the day it was saved.
+    val deadline = if (isReceipt(facts)) null else deadline(facts, emptyList())
+    parts += if (deadline != null) say(R.string.line_deadline, deadline)
+    else say(R.string.photo_saved_on, day(paper.savedAt))
+    return parts.joinToString("، ")
+}
+
 /** The count, then each paper with its number, then how to choose. [papers] are already in list order. */
 fun PaperSpeaker.papersList(papers: List<SavedPaper>): String {
     if (papers.isEmpty()) return say(R.string.papers_none)

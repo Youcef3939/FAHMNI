@@ -69,6 +69,16 @@ class SavedPapersTest {
     }
 
     @Test
+    fun the_steps_go_to_ask_with_the_fields_also_from_a_saved_paper() {
+        val steps = listOf("امشي للبريد.", "هز معاك الفاتورة.")
+        val fresh = PaperFacts("utility_bill", "STEG", "30.000 TND", "2026-12-20", null, "فاتورة ضو.", steps)
+        val request = speaker.askRequest("وين نخلص", speaker.record("paper_7", fresh, emptyList(), 1).facts())
+        assertEquals(steps, request.steps)
+        assertEquals("STEG", request.issuer)
+        assertEquals("30.000 TND", request.amount)
+    }
+
+    @Test
     fun the_recap_is_cut_at_the_end_of_a_sentence() {
         val first = "أ".repeat(200) + "."
         assertEquals(first, shortRecap(first + " " + "ب".repeat(200) + "."))
@@ -170,6 +180,13 @@ class SavedPapersTest {
         assertEquals(ListRequest.Delete(null), listRequest("امسحها", 3))
         assertEquals(ListRequest.DeleteAll, listRequest("امسح الكل", 3))
         assertNull(listRequest("امسح 7", 3))     // a wrong number deletes nothing
+    }
+
+    @Test
+    fun the_photo_is_described_with_its_type_issuer_and_date() {
+        assertEquals("صورة فاتورة ماء، من الصوناد، آخر أجل 20 ديسمبر 2026", speaker.photoDescription(water))
+        val receipt = saved(type = "payment_receipt", issuer = null, savedAt = 1797076800000L)
+        assertEquals("صورة وصل خلاص، سجّلتها نهار 12 ديسمبر 2026", speaker.photoDescription(receipt))
     }
 
     @Test

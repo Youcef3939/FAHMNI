@@ -122,6 +122,16 @@ def test_tts_results_are_cached_on_disk_by_hash(tmp_path):
     assert not any("STEG" in n for n in names)  # the text itself is never a file name
 
 
+def test_tts_with_cache_off_writes_nothing_to_disk(tmp_path):
+    provider = FakeTTS()
+    with make_client(tmp_path, {"elevenlabs": provider}) as client:
+        first = post_tts(client, {"text": "1 2 3 4", "cache": False})
+        second = post_tts(client, {"text": "1 2 3 4", "cache": False})
+    assert first.status_code == second.status_code == 200
+    assert len(provider.texts) == 2  # never answered from the cache
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_cache_key_depends_on_provider_voice_model_and_text():
     key = TTSCache.key("elevenlabs", "v", "m", "t")
     assert key == TTSCache.key("elevenlabs", "v", "m", "t")

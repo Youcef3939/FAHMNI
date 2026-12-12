@@ -92,6 +92,8 @@ class AnalyzeResponse(BaseModel):
 class TTSRequest(BaseModel):
     text: str
     provider: str | None = None
+    # False for text that must not stay on the server (card or ID numbers being read out).
+    cache: bool = True
 
 
 _AskText = Annotated[str, Field(max_length=600)]

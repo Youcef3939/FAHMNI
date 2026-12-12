@@ -102,10 +102,19 @@
     <string name="summary_deadline_passed">آخر أجل: %1$s، وفات.</string>
     <string name="summary_date">التاريخ: %1$s.</string>
 
+    <!-- Shown on screen while the backend cannot be reached -->
+    <string name="offline_banner">بلا إنترنت</string>
+
     <!-- My papers. PLACEHOLDER Derja, to be checked by a native speaker. -->
     <string name="keep_question">تحب نسجّل معلومات الورقة في أوراقك؟</string>
     <string name="keep_done">سجّلت الورقة في أوراقك.</string>
+    <string name="keep_done_waiting">سجّلت الورقة في أوراقك. وكي يرجع الإنترنت نقراها من الصورة.</string>
     <string name="keep_failed">ما نجّمتش نسجّل الورقة.</string>
+    <string name="numbers_no_voice">ما نجّمش نقرا الأرقام: تليفونك ما فيهش صوت عربي يخدم من غير إنترنت.</string>
+    <!-- TalkBack, on the photo of a saved paper: type, issuer, date -->
+    <string name="photo_of">صورة %1$s</string>
+    <string name="photo_from">من %1$s</string>
+    <string name="photo_saved_on">سجّلتها نهار %1$s</string>
     <string name="delete_one_question">تحب نمسح هالورقة؟</string>
     <string name="delete_all_question">تحب نمسح أوراقك الكل؟</string>
     <string name="paper_deleted">مسحت الورقة.</string>

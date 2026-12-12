@@ -44,8 +44,11 @@ enum class VoiceIntent {
     }
 }
 
-/** One /intent answer. [transcript] is only kept to ask a free question; toString() never shows it. */
-class Heard(val intent: VoiceIntent, val transcript: String) {
+/**
+ * One /intent answer. [transcript] is only kept to ask a free question; toString() never shows it.
+ * [affirmed]: "yes" was said together with the command ("آه ابعثها").
+ */
+class Heard(val intent: VoiceIntent, val transcript: String, val affirmed: Boolean = false) {
     override fun toString() = "Heard($intent)"
 }
 
@@ -90,14 +93,17 @@ enum class YesNoStep {
 
 /**
  * Only a clear yes or a clear no answers a question; everything else (silence, unknown, "stop", ...) is a failure.
- * [failuresSoFar] counts the failed attempts before this one.
+ * A yes said with the command being asked about ([asked], with [affirmed]) is a yes too: "آه ابعثها" to
+ * "shall I send it?". [failuresSoFar] counts the failed attempts before this one.
  */
-fun yesNoStep(intent: VoiceIntent, failuresSoFar: Int): YesNoStep = when (intent) {
-    VoiceIntent.YES -> YesNoStep.YES
-    VoiceIntent.NO -> YesNoStep.NO
-    VoiceIntent.REPEAT -> YesNoStep.REPLAY
-    else ->
-        if (failuresSoFar + 1 >= VoiceConfig.MAX_FAILURES) YesNoStep.WAIT_FOR_KEYS else YesNoStep.ASK_AGAIN
+fun yesNoStep(
+    intent: VoiceIntent, failuresSoFar: Int, affirmed: Boolean = false, asked: VoiceIntent? = null,
+): YesNoStep = when {
+    intent == VoiceIntent.YES || affirmed && intent == asked -> YesNoStep.YES
+    intent == VoiceIntent.NO -> YesNoStep.NO
+    intent == VoiceIntent.REPEAT -> YesNoStep.REPLAY
+    failuresSoFar + 1 >= VoiceConfig.MAX_FAILURES -> YesNoStep.WAIT_FOR_KEYS
+    else -> YesNoStep.ASK_AGAIN
 }
 
 /** What the app does with a voice command heard after the answer. */
@@ -158,7 +164,12 @@ class Beeper {
     private val handler = Handler(Looper.getMainLooper())
 
     /** Beeps, then calls [onDone] on the main thread once the beep is over (so the microphone never hears it). */
-    fun beep(onDone: () -> Unit) {
+    fun beep(onDone: () -> Unit) = play(ToneGenerator.TONE_PROP_BEEP, BEEP_MS, onDone)
+
+    /** "No connection": a low double tone, unlike the "speak now" beep. */
+    fun offline(onDone: () -> Unit) = play(ToneGenerator.TONE_PROP_NACK, OFFLINE_MS, onDone)
+
+    private fun play(type: Int, ms: Int, onDone: () -> Unit) {
         val tone = try {
             ToneGenerator(AudioManager.STREAM_MUSIC, 80)
         } catch (_: RuntimeException) {
@@ -168,15 +179,16 @@ class Beeper {
             onDone()
             return
         }
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP, BEEP_MS)
+        tone.startTone(type, ms)
         handler.postDelayed({
             tone.release()
             onDone()
-        }, BEEP_MS + TAIL_MS)
+        }, ms + TAIL_MS)
     }
 
     private companion object {
         const val BEEP_MS = 150
+        const val OFFLINE_MS = 500
         const val TAIL_MS = 120L
     }
 }

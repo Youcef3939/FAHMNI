@@ -117,6 +117,7 @@ def create_app(
     rate_limiter = RateLimiter(config.rate_limit_per_minute)
     analyze_gate = ConcurrencyGate(config.max_concurrent_analyze)
     logging.getLogger("uvicorn.access").disabled = True
+    _show_app_logs()
     if not config.app_key:
         logger.warning("APP_KEY is not set: every endpoint except /health will answer 401.")
 
@@ -291,8 +292,9 @@ def create_app(
             async with measure_step(
                 str(uuid4()), "tts", provider=provider.name, chars=len(text)
             ):
+                report: dict = {}
                 audio, content_type = await asyncio.wait_for(
-                    tts_service.synthesize(text, provider, cache=payload.cache),
+                    tts_service.synthesize(text, provider, cache=payload.cache, report=report),
                     config.tts_timeout_s,
                 )
         except asyncio.TimeoutError:
@@ -303,7 +305,11 @@ def create_app(
             raise provider_unavailable(
                 exc, "The speech service is unavailable. Please try again."
             ) from exc
-        return Response(content=audio, media_type=content_type)
+        headers = {
+            "X-TTS-Provider": str(report.get("provider", "")),
+            "X-TTS-Cache": "hit" if report.get("cached") else "miss",
+        }
+        return Response(content=audio, media_type=content_type, headers=headers)
 
     @app.post(
         "/intent",
@@ -387,6 +393,16 @@ def create_app(
             raise ApiError(404, "not_found", "Paper not found.")
 
     return app
+
+
+def _show_app_logs() -> None:
+    """Print the app's own INFO lines (provider names, statuses, timings) next to uvicorn's."""
+    app_logger = logging.getLogger("fahimni")
+    app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        app_logger.addHandler(handler)
 
 
 def _app_key_matches(expected: str | None, provided: str | None) -> bool:

@@ -498,13 +498,17 @@ async def test_all_providers_failing_raises_the_last_provider_error(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_other_errors_neither_retry_nor_fall_back(tmp_path, pauses):
-    azure = FlakyTTS("azure", ProviderError("no", "provider_rejected"), failures=99)
+@pytest.mark.parametrize("reason", ["provider_rejected", "bad_output", "not_configured"])
+async def test_other_errors_fall_back_at_once_without_a_retry(tmp_path, pauses, reason):
+    azure = FlakyTTS("azure", ProviderError("no", reason), failures=99)
     eleven = FakeTTS("elevenlabs")
     service = make_service(tmp_path, {"azure": azure, "elevenlabs": eleven})
-    with pytest.raises(ProviderError):
-        await service.synthesize("hello", azure)
-    assert len(azure.texts) == 1 and eleven.texts == [] and pauses == []
+    report: dict = {}
+    await service.synthesize("hello", azure, report=report)
+    assert len(azure.texts) == 1 and len(eleven.texts) == 1 and pauses == []
+    assert report == {"provider": "elevenlabs", "cached": False}
+    await service.synthesize("hello", azure, report=report)
+    assert report == {"provider": "elevenlabs", "cached": True}
 
 
 @pytest.mark.asyncio
@@ -612,6 +616,14 @@ def test_default_provider_limit_leaves_the_fallback_time():
 def test_unknown_fallback_name_is_rejected():
     with pytest.raises(ValueError, match="TTS_FALLBACK"):
         Settings(tts_fallback=("nope",))
+
+
+def test_endpoint_says_which_provider_answered(tmp_path):
+    with make_client(tmp_path, {"elevenlabs": FakeTTS("elevenlabs")}) as client:
+        for cache in ("miss", "hit"):
+            response = post_tts(client, {"text": "hello", "provider": "elevenlabs"})
+            assert response.headers["x-tts-provider"] == "elevenlabs"
+            assert response.headers["x-tts-cache"] == cache
 
 
 def test_endpoint_uses_the_fallback_when_the_provider_is_busy(tmp_path):

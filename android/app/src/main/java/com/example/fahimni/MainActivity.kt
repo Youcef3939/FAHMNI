@@ -1264,7 +1264,7 @@ class MainActivity : ComponentActivity() {
                     if (saved) AvatarState.TALK else AvatarState.STOP,
                 ) {
                     // The question comes after "saved", unless the user has moved on meanwhile.
-                    if (remind && id != null) runOnUiThread { if (session == scanSession) askReminder(id) }
+                    if (remind) runOnUiThread { if (session == scanSession) askReminder(id) }
                 }
             }
         }

@@ -34,9 +34,16 @@ MEDICAL_MESSAGE = (
 )
 UNSUPPORTED_MESSAGE = "هاذا النوع من الأوراق مازال ما نجمش نقراه."
 # Issuers whose Arabic-script name is spoken; any other issuer is spoken as printed.
-ISSUER_NAMES = {"STEG": "الستاغ", "SONEDE": "الصوناد", "ONAS": "الأونّاس"}
+ISSUER_NAMES = {
+    "STEG": "الستاغ",
+    "SONEDE": "الصوناد",
+    "ONAS": "الأونّاس",
+    "Topnet": "توبنات",
+    "Tunisie Telecom": "تونس تيليكوم",
+    "Ooredoo": "أوريدو",
+}
 # PLACEHOLDER WORDING FOR A NATIVE SPEAKER: bill_label_derja and spoken_derja in
-# data/procedures.json (the SONEDE entry) are fixed Derja that a native Derja speaker must review before
+# data/procedures.json (the SONEDE, Topnet, Tunisie Telecom and Ooredoo entries) are fixed Derja that a native Derja speaker must review before
 # release. They are spoken exactly as written: the model never writes or rephrases them.
 # Spoken after the key facts of any bill that has no verified procedure of its own. Generic
 # on purpose: no payment place, fee, penalty or phone number is ever named.

@@ -368,7 +368,7 @@ RECEIPT_OCR = (
     "un montant egal a 42.570. Paiement integral facture."
 )
 RECEIPT_MESSAGE = (
-    "هاذا وصل خلاص من Tunisie Telecom. المبلغ 42 دينار و 570 مليم. "
+    "هاذا وصل خلاص من تونس تيليكوم. المبلغ 42 دينار و 570 مليم. "
     "التاريخ 7 أوت 2024. الخلاص تمّ من قبل. خلّي الوصل عندك."
 )
 
@@ -734,3 +734,121 @@ async def test_steg_keeps_the_model_explanation(settings, fake_vision, fake_spee
     result = await run(orchestrator)
     assert result.message.startswith("هاذي فاتورة من الستاغ.")
     assert fake_vision.explain_calls == 1
+
+
+# ---- Topnet, Tunisie Telecom and Ooredoo: channel-only entries ----------------------
+# PLACEHOLDER WORDING: all the Derja below must be checked by a native Derja speaker.
+
+TELECOM = {
+    # issuer as the classifier names it -> (alias, label, spoken name, spoken_derja, sources)
+    "Topnet": (
+        "topnet", "فاتورة انترنت", "توبنات",
+        "تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. "
+        "وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        [
+            "https://www.tuniscope.com/article/369220/actualites/tunisie/topnet-s-associe-a-la-poste-tunisienne-pour-enrichir-ses-canaux-de-paiements-digitaux-via-l-application-d17-et-dans-les-bureaux-de-poste-315617",
+            "https://www.tuniscope.com/article/390025/business/services/topnet-et-monetique-tunisie-signent-un-partenariat-pour-l-integration-du-paiement-des-factures-topnet-sur-la-plateforme-paysmart-544412",
+        ],
+    ),
+    "Tunisie Telecom": (
+        "tunisie telecom", "فاتورة تيليفون", "تونس تيليكوم",
+        "تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. "
+        "وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        [
+            "https://www.tuniscope.com/article/313576/tech/telephone/tunisie-telecom-simplifie-l-acces-a-ses-services-pour-satisfaire-les-besoins-de-ses-clients-122719",
+            "https://businessnews.com.tn/?p=1101498",
+        ],
+    ),
+    "Ooredoo": (
+        "ooredoo", "فاتورة تيليفون", "أوريدو",
+        "تنجم تخلّص بتطبيق ماي أوريدو. "
+        "وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+        ["https://apps.apple.com/tn/app/my-ooredoo-tunisie/id660201301?l=fr-FR"],
+    ),
+}
+
+
+def telecom_entry(alias):
+    import json
+
+    entries = json.loads(ProcedureKnowledgeBase().path.read_text(encoding="utf-8"))
+    return next(e for e in entries if alias in e["issuer_aliases"])
+
+
+@pytest.mark.parametrize("issuer", TELECOM)
+def test_telecom_entry_matches_its_issuer_and_has_the_fixed_derja(issuer):
+    alias, label, _, spoken, urls = TELECOM[issuer]
+    entry = telecom_entry(alias)
+    match = ProcedureKnowledgeBase().find("utility_bill", issuer)
+    assert match is not None and match.verified is True
+    assert match.bill_label_derja == label == entry["bill_label_derja"]
+    assert match.spoken_derja == spoken  # exactly as written
+    assert entry["source_urls"] == urls  # the given URLs, exactly
+    assert match.source.url == urls[0] and match.source.reviewed_at is not None
+
+
+def test_telecom_aliases():
+    knowledge = ProcedureKnowledgeBase()
+    for issuer in ("Topnet", "Tunisie Telecom", "TT", "TunisieTelecom", "Ooredoo"):
+        assert knowledge.find("utility_bill", issuer) is not None
+    assert knowledge.find("utility_bill", "Orange") is None
+    assert knowledge.find("utility_bill", "attt") is None  # whole words only
+    assert knowledge.find("payment_receipt", "Topnet") is None
+    assert knowledge.find("utility_bill", "SONEDE").spoken_derja == SONEDE_SPOKEN  # unchanged
+
+
+def test_telecom_display_names():
+    for issuer, (_, _, name, _, _) in TELECOM.items():
+        assert ISSUER_NAMES[issuer] == name
+
+
+def test_telecom_english_steps():
+    assert telecom_entry("topnet")["steps"] == [
+        "You can pay in a Tunisian Post office.",
+        "You can pay with the D17 app.",
+        "You can pay on the Paysmart platform.",
+        "If you cannot pay, contact Topnet on the number printed on the bill.",
+    ]
+    assert telecom_entry("tt")["steps"] == [
+        "You can pay online with the My TT app or on the Tunisie Telecom website.",
+        "If you cannot pay, contact Tunisie Telecom on the number printed on the bill.",
+    ]
+    assert telecom_entry("ooredoo")["steps"] == [
+        "You can pay with the My Ooredoo app (mobile, fixed and internet bills).",
+        "If you cannot pay, contact Ooredoo on the number printed on the bill.",
+    ]
+
+
+@pytest.mark.parametrize("issuer", TELECOM)
+def test_telecom_texts_state_no_discounts_codes_fees_penalties_cut_offs_or_hours(issuer):
+    entry = telecom_entry(TELECOM[issuer][0])
+    english = " ".join(entry["steps"]).casefold()
+    for banned in ("discount", "ussd", "fee", "penalt", "late", "cut", "disconnect", "suspend",
+                   "hour", "open", "interest", "*", "#"):
+        assert banned not in english
+    derja = entry["spoken_derja"]
+    for banned in ("خصم", "تخفيض", "غرامة", "خطية", "معلوم", "عمولة", "مصاريف", "قطع",
+                   "ساعات", "توقيت", "*", "#"):
+        assert banned not in derja
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("issuer", TELECOM)
+async def test_telecom_answer_is_fixed_text_only(settings, fake_vision, fake_speech, issuer):
+    _, label, name, spoken, urls = TELECOM[issuer]
+
+    def make():
+        return AnalysisOrchestrator(settings, fake_vision, fake_speech, ProcedureKnowledgeBase())
+
+    with_issuer(fake_vision, issuer)
+    first = await run(make())
+    second = await run(make())
+
+    key_sentence = f"هاذي {label} من {name}. المبلغ 42 دينار و 500 مليم. آخر أجل 20 ديسمبر 2026."
+    assert first.outcome == "answered" and first.retake is False
+    assert first.message == f"{key_sentence} {spoken}"
+    assert first.checklist == []
+    assert [s.url for s in first.sources] == [urls[0]]
+    assert fake_vision.explain_calls == 0  # no model-written Derja
+    assert first.message == second.message
+    assert len(first.message) <= Settings().tts_max_chars <= 400

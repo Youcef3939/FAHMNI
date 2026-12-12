@@ -269,6 +269,9 @@ def create_app(
         text = clean_tts_text(payload.text)
         if not text:
             raise ApiError(400, "empty_text", "The text is empty.")
+        # The limit applies to the text that will really be spoken: vowel marks make it longer. Applying
+        # the overrides again inside synthesize() changes nothing more.
+        text = tts_service.pronunciation.apply(text)
         if len(text) > config.tts_max_chars:
             raise ApiError(
                 400,

@@ -55,6 +55,15 @@ class VoiceInputTest {
     }
 
     @Test
+    fun go_back_is_a_command_and_never_answers_a_question() {
+        val back = VoiceIntent.fromWire("go_back")
+        assertEquals(VoiceIntent.GO_BACK, back)
+        assertEquals(VoiceCommand.GO_BACK, commandFor(back, "ارجع", hasSensitive = false))
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(back, 0))
+        assertEquals(YesNoStep.ASK_AGAIN, yesNoStep(back, 0, affirmed = true, asked = VoiceIntent.SHARE))
+    }
+
+    @Test
     fun unknown_null_and_unused_intents_are_unknown() {
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire("unknown"))
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire(null))

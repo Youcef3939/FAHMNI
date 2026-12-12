@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -49,7 +50,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -67,6 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -114,8 +115,16 @@ class MainActivity : ComponentActivity() {
     private var speech: SpeechHelper? = null
     private val spoken = mutableStateOf<Spoken?>(null)
     private lateinit var audio: AudioPlayer
-    private val coordinator = SpeechCoordinator({ audio.isBusy }) { guide ->
-        if (flow.value == Flow.SCANNING) announce(guide)
+    private val coordinator = SpeechCoordinator(
+        { audio.isBusy || SystemClock.elapsedRealtime() < introUntil },  // the screen's line is not talked over
+    ) { guide ->
+        runOnUiThread {
+            // Never over a question: it would be cut, and its answer not listened to.
+            if (flow.value == Flow.SCANNING && pendingConfirm.value == null) {
+                takeOverAudio()
+                announce(guide)
+            }
+        }
     }
     private val analysisExecutor = Executors.newSingleThreadExecutor()
 
@@ -168,6 +177,16 @@ class MainActivity : ComponentActivity() {
     private var pendingDelete: SavedPaper? = null        // the paper the delete question is about
     private var afterSave: (() -> Unit)? = null          // what follows the save and reminder questions
     private val firstReading = FirstReading()            // ends the first reading of an answer (ANSWER -> DONE)
+
+    // Navigation (see Navigation.kt). UI thread only.
+    private val detail = mutableStateOf<SavedPaper?>(null)  // the saved paper on screen (DETAIL)
+    private val photoOpen = mutableStateOf(false)           // its photo, full screen (PHOTO)
+    private val answerText = mutableStateOf("")             // the last answer, shown under the photo
+    private var afterLeave: (() -> Unit)? = null            // where the user is going once "save it?" is answered
+    private var keepDecided = false                         // "save it?" was answered for this paper
+    private var offlineAnswer = false                       // the answer on screen was read on the phone
+    private var lastBackAt: Long? = null                    // the first back on the camera
+    @Volatile private var introUntil = 0L                   // scan guidance waits for the line of the screen
 
     // Voice answers (yes/no, commands). Everything here is UI-thread only unless said otherwise.
     private val voice by lazy { VoiceRecorder(this) }
@@ -296,12 +315,13 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         visible = false
         network.stop()
+        val fromSavedPaper = detail.value != null
         clearSensitive()
         audio.stop()
         releaseCamera()  // not in use in the background
         cameraEpoch.intValue++  // while scanning: a new preview binds the camera when the app comes back
-        // Leaving in the middle of a run: it is over. "صوّر ورقة أخرى" starts a new scan. From the list: the camera.
-        if (flow.value == Flow.PAPERS) goTo(Flow.SCANNING)
+        // Leaving in the middle of a run: it is over. "ورقة جديدة" starts a new scan. From "my papers": the camera.
+        if (flow.value == Flow.PAPERS || fromSavedPaper) goTo(Flow.SCANNING)
         else if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) goTo(Flow.DONE)
         super.onStop()
     }
@@ -397,9 +417,18 @@ class MainActivity : ComponentActivity() {
                     launcher.launch(Manifest.permission.CAMERA)
                 })
 
-                Step.Camera -> if (flow.value == Flow.PAPERS) {
-                    PapersScreen(savedPapers.value, spoken.value, pendingConfirm.value)
-                } else CameraScreen(
+                Step.Camera -> {
+                    BackHandler { onBack() }
+                    val shown = screen()
+                    val saved = detail.value
+                    val photo = paperPhoto.value
+                    if (shown == Screen.PAPERS) {
+                        PapersScreen(savedPapers.value, spoken.value, pendingConfirm.value)
+                    } else if (shown == Screen.PHOTO && photo != null) {
+                        PhotoScreen(photo)
+                    } else if (shown == Screen.DETAIL && saved != null) {
+                        DetailScreen(saved, photo, spoken.value, pendingConfirm.value)
+                    } else CameraScreen(
                     message = spoken.value,
                     onCameraReady = {
                         cameraShown = true
@@ -410,7 +439,6 @@ class MainActivity : ComponentActivity() {
                         }
                         maybeOpenSavedPaper()
                     },
-                    onMyPapers = ::openPapers,
                     hasSensitive = sensitive.value.isNotEmpty(),
                     confirm = pendingConfirm.value,
                     waitingCount = waitingCount.intValue,
@@ -419,13 +447,13 @@ class MainActivity : ComponentActivity() {
                     canReadNumbers = flow.value == Flow.DONE && sensitive.value.isNotEmpty(),
                     onShare = { requestShare() },
                     cameraEpoch = cameraEpoch.intValue,
-                    onScanAnother = ::scanAnotherAction,
                     onRead = ::requestRead,
                     onDelete = ::requestDelete,
                     onYes = ::confirmYes,
                     onNo = ::confirmNo,
                     onRepeat = ::repeatAction,
-                )
+                    )
+                }
             }
             // Over every screen; it takes no touches.
             if (offline.value) {
@@ -480,15 +508,135 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Scan another paper: the button, the bottom half of the answer screen, volume down and the voice command. */
-    private fun scanAnotherAction() {
-        if (flow.value == Flow.SCANNING) vibrate(this)  // already scanning
-        else startScanning(announceNoPaper = true)
+    // ---- Navigation (see Navigation.kt) ----------------------------------------------------------
+
+    private fun screen(): Screen = when {
+        flow.value == Flow.SCANNING -> Screen.CAPTURE
+        flow.value == Flow.PAPERS -> Screen.PAPERS
+        detail.value == null -> Screen.ANSWER
+        // A question is answered on the paper's screen, which has the yes / no buttons.
+        photoOpen.value && paperPhoto.value != null && pendingConfirm.value == null -> Screen.PHOTO
+        else -> Screen.DETAIL
+    }
+
+    /** Every move between screens: the bar, the back button, the keys and the voice commands. */
+    private fun navigate(to: Screen) {
+        if (to == screen()) return vibrate(this)
+        whenLeaving { show(to) }
+    }
+
+    private fun show(to: Screen) {
+        when (to) {
+            Screen.CAPTURE -> startScanning(introduce = true)
+            Screen.PAPERS -> openPapers()
+            Screen.DETAIL -> setPhotoOpen(false)
+            Screen.PHOTO -> setPhotoOpen(true)
+            Screen.ANSWER -> Unit
+        }
+    }
+
+    /** Runs [go], after asking to save the paper if it would otherwise be lost. */
+    private fun whenLeaving(go: () -> Unit) {
+        val pending = pendingConfirm.value
+        val step = leaving(
+            screen = screen(),
+            questionOpen = pending == Confirm.KEEP || pending == Confirm.SAVE,
+            saving = saving(),
+            decided = keepDecided,
+            canKeep = canKeep(paper),
+            saved = keptId != null,
+            offlinePhoto = offlineAnswer && maskedCopy != null,
+        )
+        when (step) {
+            Leaving.GO -> {
+                afterLeave = null
+                go()
+            }
+            Leaving.ASK_AGAIN -> {
+                afterLeave = go
+                stopVoiceAndAudio()
+                askByVoice(pending!!)
+            }
+            // A second request goes at once: a sentence that never ends must not hold the user.
+            Leaving.AFTER_SAVING ->
+                if (afterLeave == null) {
+                    afterLeave = go
+                    vibrate(this)
+                } else {
+                    afterLeave = null
+                    go()
+                }
+            Leaving.ASK_TO_KEEP -> {
+                endReading()
+                afterLeave = go
+                offerToKeep {}
+            }
+            Leaving.ASK_TO_SAVE_PHOTO -> {
+                endReading()
+                afterLeave = go
+                askToSave()
+            }
+        }
+    }
+
+    /** The answer is not heard to the end: the user is leaving. */
+    private fun endReading() {
+        stopVoiceAndAudio()
+        speechSeq++
+        firstReading.clear()
+        if (flow.value == Flow.ANSWER) goTo(Flow.DONE)
+    }
+
+    private fun onBack() {
+        val up = screen().up()
+        if (up != null) return navigate(up)
+        // The camera: asks nothing, and leaves on a second press.
+        val now = SystemClock.elapsedRealtime()
+        if (exitsOnBack(lastBackAt, now)) {
+            finish()
+        } else {
+            lastBackAt = now
+            vibrate(this)
+        }
+    }
+
+    /** Full screen or back. The photo's line is said, and the listening goes on, if nothing is being read. */
+    private fun setPhotoOpen(open: Boolean) {
+        val reading = firstReading.pending || audio.isBusy || queueSpeaking
+        if (!reading) cancelListening()  // the microphone would record the line
+        photoOpen.value = open
+        if (reading) return
+        val session = scanSession
+        introduce(if (open) Screen.PHOTO else Screen.DETAIL) { listenCommand(session) }
+    }
+
+    /**
+     * The one line said on entering a screen: where this is and what comes next. Then [then] runs. Nothing is
+     * said over a question or a first reading.
+     */
+    private fun introduce(screen: Screen, then: () -> Unit = {}) {
+        val line = screen.intro
+        if (line == null || pendingConfirm.value != null || firstReading.pending) return then()
+        val session = scanSession
+        introUntil = SystemClock.elapsedRealtime() + INTRO_MAX_MS
+        say(getString(line), session, remember = false) {
+            if (session == scanSession) {
+                introUntil = 0
+                then()
+            }
+        }
+    }
+
+    /** Something else speaks now: the queue is emptied and a sentence on its way is dropped. */
+    private fun takeOverAudio() {
+        clearSpeechQueue()
+        speechSeq++
+        introUntil = 0
     }
 
     // ---- Volume keys -----------------------------------------------------------------------------
-    // Up = repeat (yes while a question is waiting). Down = scan another (no while a question is waiting).
-    // The keys are used by the app, so they do not change the volume.
+    // Yes / no while a question is waiting. Otherwise see the table in Navigation.kt: up repeats (on the camera
+    // it opens "my papers"), down goes to the camera. The keys are used by the app: the volume does not change.
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
@@ -499,10 +647,16 @@ class MainActivity : ComponentActivity() {
         if (!up && consentClipPlaying) return true
         if (event.repeatCount == 0) {  // a held key counts once
             vibrate(this, Buzz.ONE)
-            when {
-                pendingConfirm.value != null -> if (up) confirmYes() else confirmNo()
-                up -> repeatAction()
-                else -> scanAnotherAction()
+            if (pendingConfirm.value != null) {
+                if (up) confirmYes() else confirmNo()
+            } else {
+                val to = destination(screen(), if (up) Control.VOLUME_UP else Control.VOLUME_DOWN)
+                when {
+                    !cameraShown -> Unit  // the permission screens have nowhere to go
+                    to != null -> navigate(to)
+                    up -> repeatAction()
+                    else -> vibrate(this)
+                }
             }
         }
         return true
@@ -547,7 +701,6 @@ class MainActivity : ComponentActivity() {
     private fun CameraScreen(
         message: Spoken?,
         onCameraReady: () -> Unit,
-        onMyPapers: () -> Unit,
         onRepeat: () -> Unit,
         hasSensitive: Boolean,
         confirm: Confirm?,
@@ -557,16 +710,13 @@ class MainActivity : ComponentActivity() {
         canReadNumbers: Boolean,
         onShare: () -> Unit,
         cameraEpoch: Int,
-        onScanAnother: () -> Unit,
         onRead: () -> Unit,
         onDelete: () -> Unit,
         onYes: () -> Unit,
         onNo: () -> Unit,
     ) {
         if (answerMode) {
-            AnswerScreen(
-                message, confirm, canShare, onShare, canReadNumbers, onRead, onRepeat, onScanAnother, onYes, onNo,
-            )
+            AnswerScreen(message, confirm, canShare, onShare, canReadNumbers, onRead, onRepeat, onYes, onNo)
             return
         }
         val previewDescription = stringResource(R.string.camera_preview_description)
@@ -696,31 +846,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FahimniButton(
-                        label = stringResource(R.string.my_papers),
-                        description = stringResource(R.string.my_papers_description),
-                        icon = Icons.AutoMirrored.Filled.List,
-                        onClick = onMyPapers,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FahimniButton(
-                        label = stringResource(R.string.repeat),
-                        description = stringResource(R.string.repeat_description),
-                        icon = Icons.Default.Refresh,
-                        onClick = onRepeat,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                FahimniButton(
+                    label = stringResource(R.string.repeat),
+                    description = stringResource(R.string.repeat_description),
+                    icon = Icons.Default.Refresh,
+                    onClick = onRepeat,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                BottomBar(Screen.CAPTURE)
             }
         }
     }
 
     /**
-     * Answer mode, same screen: the camera is closed and the preview hidden. A large avatar (THINK while
-     * waiting, TALK while speaking) and the message card. The screen is two big tap zones: the top half
-     * repeats, the bottom half scans another paper. While a question is waiting (consent, save, ...) the
-     * zones are replaced by the yes / no buttons.
+     * A new paper, same screen: the camera is closed and the preview hidden. A large avatar (THINK while
+     * waiting, TALK while speaking) and the message card in one big tap zone that repeats; then the buttons of
+     * the answer and the bar. A question replaces the zone by yes / no.
      */
     @Composable
     private fun AnswerScreen(
@@ -731,12 +872,10 @@ class MainActivity : ComponentActivity() {
         canReadNumbers: Boolean,
         onRead: () -> Unit,
         onRepeat: () -> Unit,
-        onScanAnother: () -> Unit,
         onYes: () -> Unit,
         onNo: () -> Unit,
     ) {
         val avatarState = message?.avatar ?: AvatarState.THINK
-        val photo = paperPhoto.value
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -751,98 +890,60 @@ class MainActivity : ComponentActivity() {
                     FahimniAvatar(state = avatarState, modifier = Modifier.size(220.dp))
                 }
                 if (message != null) MessageCard(message.text, 0)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FahimniButton(
-                        label = stringResource(R.string.answer_yes),
-                        description = stringResource(R.string.answer_yes_description),
-                        icon = Icons.Default.Check,
-                        onClick = onYes,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FahimniButton(
-                        label = stringResource(R.string.answer_no),
-                        description = stringResource(R.string.answer_no_description),
-                        icon = Icons.Default.Close,
-                        onClick = onNo,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                return@Column
-            }
-            // Top half: repeat. With the photo of a saved paper it gets two thirds.
-            TapZone(
-                description = stringResource(R.string.repeat_description),
-                onClick = onRepeat,
-                modifier = Modifier.weight(if (photo != null) 2f else 1f).fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                YesNoButtons(onYes, onNo)
+            } else {
+                TapZone(
+                    description = stringResource(R.string.repeat_description),
+                    onClick = onRepeat,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        if (photo == null) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             FahimniAvatar(state = avatarState, modifier = Modifier.size(160.dp))
-                        } else {
-                            Image(
-                                bitmap = photo.image,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                // Its own TalkBack element, like the message card.
-                                modifier = Modifier.fillMaxSize().semantics(mergeDescendants = true) {
-                                    contentDescription = photo.description
-                                    role = Role.Image
-                                },
+                        }
+                        if (message != null) MessageCard(message.text, 0)
+                        ZoneLabel(Icons.Default.Refresh, stringResource(R.string.repeat))
+                    }
+                }
+                if (canReadNumbers || canShare) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Only when numbers were hidden on the photo: ask first, then read (never shown).
+                        if (canReadNumbers) {
+                            FahimniButton(
+                                label = stringResource(R.string.read_numbers),
+                                description = stringResource(R.string.read_numbers_description),
+                                icon = Icons.Default.Lock,
+                                onClick = onRead,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (canShare) {
+                            FahimniButton(
+                                label = stringResource(R.string.share_button),
+                                description = stringResource(R.string.share_button_description),
+                                icon = Icons.Default.Share,
+                                onClick = onShare,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
-                    if (message != null) MessageCard(message.text, 0, if (photo == null) 0.35f else 0.2f)
-                    ZoneLabel(Icons.Default.Refresh, stringResource(R.string.repeat))
                 }
             }
-            // Bottom half: scan another paper. The share button (only once there is a summary) sits on top of it.
-            TapZone(
-                description = stringResource(R.string.scan_another_description),
-                onClick = { vibrate(this@MainActivity); onScanAnother() },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    ZoneLabel(Icons.Default.Add, stringResource(R.string.scan_another))
-                    // Only when numbers were hidden on the photo: ask first, then read (never shown).
-                    if (canReadNumbers) {
-                        FahimniButton(
-                            label = stringResource(R.string.read_numbers),
-                            description = stringResource(R.string.read_numbers_description),
-                            icon = Icons.Default.Lock,
-                            onClick = onRead,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (canShare) {
-                        FahimniButton(
-                            label = stringResource(R.string.share_button),
-                            description = stringResource(R.string.share_button_description),
-                            icon = Icons.Default.Share,
-                            onClick = onShare,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
+            if (confirm != Confirm.CONSENT) BottomBar(Screen.ANSWER)
         }
     }
 
     /**
-     * "My papers", newest first: each paper is a large button that reads it, with its delete button. A question
-     * (delete) replaces the list with yes / no. Volume down or the back button returns to the camera.
+     * One saved paper: its masked photo at full width over about 60% of the screen (a tap enlarges it), the
+     * recap (or the last answer to a question) below, then repeat, send and the bar.
      */
     @Composable
-    private fun PapersScreen(papers: List<SavedPaper>?, message: Spoken?, confirm: Confirm?) {
-        BackHandler { startScanning(announceNoPaper = true) }
+    private fun DetailScreen(saved: SavedPaper, photo: PaperPhoto?, message: Spoken?, confirm: Confirm?) {
+        val photoHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -856,68 +957,214 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (message != null) MessageCard(message.text, 0)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FahimniButton(
-                        label = stringResource(R.string.answer_yes),
-                        description = stringResource(R.string.answer_yes_description),
-                        icon = Icons.Default.Check,
-                        onClick = ::confirmYes,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FahimniButton(
-                        label = stringResource(R.string.answer_no),
-                        description = stringResource(R.string.answer_no_description),
-                        icon = Icons.Default.Close,
-                        onClick = ::confirmNo,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                return@Column
-            }
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (papers != null && papers.isEmpty()) {
-                    Text(text = stringResource(R.string.papers_none), style = MaterialTheme.typography.headlineSmall)
-                }
-                papers?.forEachIndexed { index, paper ->
-                    val line = stringResource(R.string.papers_item, (index + 1).toString(), speaker.line(paper))
+                YesNoButtons(::confirmYes, ::confirmNo)
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (photo != null) {
+                        Image(
+                            bitmap = photo.image,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillWidth,
+                            alignment = Alignment.TopCenter,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(photoHeight)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClickLabel = stringResource(R.string.open_photo)) {
+                                    navigate(Screen.PHOTO)
+                                }
+                                .semantics { contentDescription = photo.description },
+                        )
+                    }
+                    MessageCard(answerText.value.ifBlank { speaker.replay(saved) }, 0, screenShare = 1f)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         FahimniButton(
-                            label = line,
-                            description = stringResource(R.string.open_paper_description, line),
-                            icon = Icons.Default.PlayArrow,
-                            onClick = { openSavedPaper(paper.id) },
-                            modifier = Modifier.weight(3f),
-                        )
-                        FahimniButton(
-                            label = stringResource(R.string.delete_paper),
-                            description = stringResource(R.string.delete_paper_description, line),
-                            icon = Icons.Default.Delete,
-                            onClick = { requestDeletePaper(paper.id) },
+                            label = stringResource(R.string.repeat),
+                            description = stringResource(R.string.repeat_description),
+                            icon = Icons.Default.Refresh,
+                            onClick = ::repeatAction,
                             modifier = Modifier.weight(1f),
                         )
+                        if (flow.value == Flow.DONE && shareReady.value) {
+                            FahimniButton(
+                                label = stringResource(R.string.share_button),
+                                description = stringResource(R.string.share_button_description),
+                                icon = Icons.Default.Share,
+                                onClick = { requestShare() },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            BottomBar(Screen.DETAIL)
+        }
+    }
+
+    /** The photo alone. No screenshot or screen recording of it, and nothing that saves or sends it. */
+    @Composable
+    private fun PhotoScreen(photo: PaperPhoto) {
+        DisposableEffect(Unit) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        }
+        PhotoViewer(photo.image, photo.description) { modifier ->
+            FahimniButton(
+                label = stringResource(R.string.close_photo),
+                description = stringResource(R.string.close_photo_description),
+                icon = Icons.Default.Close,
+                onClick = { navigate(Screen.DETAIL) },
+                modifier = modifier,
+            )
+        }
+    }
+
+    /**
+     * "My papers", newest first: each paper is a large button that opens it, with its delete button. A question
+     * (delete) replaces the list with yes / no.
+     */
+    @Composable
+    private fun PapersScreen(papers: List<SavedPaper>?, message: Spoken?, confirm: Confirm?) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (confirm != null) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (message != null) MessageCard(message.text, 0)
+                }
+                YesNoButtons(::confirmYes, ::confirmNo)
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (papers != null && papers.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.papers_none),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    papers?.forEachIndexed { index, paper ->
+                        val line = stringResource(R.string.papers_item, (index + 1).toString(), speaker.line(paper))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            FahimniButton(
+                                label = line,
+                                description = stringResource(R.string.open_paper_description, line),
+                                icon = Icons.Default.PlayArrow,
+                                onClick = { openSavedPaper(paper.id) },
+                                modifier = Modifier.weight(3f),
+                            )
+                            FahimniButton(
+                                label = stringResource(R.string.delete_paper),
+                                description = stringResource(R.string.delete_paper_description, line),
+                                icon = Icons.Default.Delete,
+                                onClick = { requestDeletePaper(paper.id) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
                 if (!papers.isNullOrEmpty()) {
                     FahimniButton(
                         label = stringResource(R.string.delete_all),
                         description = stringResource(R.string.delete_all_description),
                         icon = Icons.Default.Delete,
                         onClick = ::requestDeleteAll,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                FahimniButton(
-                    label = stringResource(R.string.back),
-                    description = stringResource(R.string.back_description),
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    onClick = { startScanning(announceNoPaper = true) },
-                    modifier = Modifier.weight(1f),
-                )
+            }
+            BottomBar(Screen.PAPERS)
+        }
+    }
+
+    @Composable
+    private fun YesNoButtons(onYes: () -> Unit, onNo: () -> Unit) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FahimniButton(
+                label = stringResource(R.string.answer_yes),
+                description = stringResource(R.string.answer_yes_description),
+                icon = Icons.Default.Check,
+                onClick = onYes,
+                modifier = Modifier.weight(1f),
+            )
+            FahimniButton(
+                label = stringResource(R.string.answer_no),
+                description = stringResource(R.string.answer_no_description),
+                icon = Icons.Default.Close,
+                onClick = onNo,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    /** The two places, at the bottom of every screen. The one you are on is highlighted and disabled. */
+    @Composable
+    private fun BottomBar(current: Screen) {
+        val newPaper = stringResource(R.string.nav_new_paper)
+        val papers = stringResource(R.string.my_papers)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NavButton(
+                label = newPaper,
+                description = if (current == Screen.CAPTURE) stringResource(R.string.nav_here, newPaper)
+                else stringResource(R.string.nav_new_paper_description),
+                icon = Icons.Default.Add,
+                here = current == Screen.CAPTURE,
+                onClick = { vibrate(this@MainActivity); navigate(Screen.CAPTURE) },
+                modifier = Modifier.weight(1f),
+            )
+            NavButton(
+                label = papers,
+                description = if (current == Screen.PAPERS) stringResource(R.string.nav_here, papers)
+                else stringResource(R.string.nav_papers_description),
+                icon = Icons.AutoMirrored.Filled.List,
+                here = current == Screen.PAPERS,
+                onClick = { navigate(Screen.PAPERS) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    @Composable
+    private fun NavButton(
+        label: String,
+        description: String,
+        icon: ImageVector,
+        here: Boolean,
+        onClick: () -> Unit,
+        modifier: Modifier,
+    ) {
+        Button(
+            onClick = onClick,
+            enabled = !here,
+            modifier = modifier
+                .heightIn(min = 72.dp)
+                .semantics { contentDescription = description },
+            shape = RoundedCornerShape(20.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                disabledContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                disabledContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            border = BorderStroke(
+                if (here) 5.dp else 3.dp,
+                if (here) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            ),
+            contentPadding = PaddingValues(8.dp),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(imageVector = icon, contentDescription = null)
+                Text(text = label, style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -1038,7 +1285,7 @@ class MainActivity : ComponentActivity() {
                         file.delete()  // the screen changed while the photo was being taken
                         return
                     }
-                    // From here until "صوّر ورقة أخرى": no analysis, no auto-capture.
+                    // From here until "ورقة جديدة": no analysis, no auto-capture.
                     analysis.clearAnalyzer()
                     analyzer.stop()
                     analyzer.torchOff()
@@ -1048,6 +1295,7 @@ class MainActivity : ComponentActivity() {
 
                 override fun onError(exception: ImageCaptureException) {
                     Log.e(TAG, "Photo failed", exception)
+                    takeOverAudio()
                     announce(Guide.FAIL)  // still SCANNING
                     analyzer.resume()
                 }
@@ -1074,6 +1322,7 @@ class MainActivity : ComponentActivity() {
             }
         }, analysisExecutor)
         // The "captured" clip plays while the numbers are hidden. Nothing waits for it to end.
+        takeOverAudio()
         announceQueued(Guide.CAPTURED, session)
         if (!goTo(Flow.MASKING)) return
         masking.whenComplete { result, _ ->
@@ -1204,7 +1453,7 @@ class MainActivity : ComponentActivity() {
     /** guide_fail, then back to SCANNING. */
     private fun failAndScanAgain(session: Int) {
         announceQueued(Guide.FAIL, session) {
-            runOnUiThread { if (session == scanSession) startScanning(announceNoPaper = false) }
+            runOnUiThread { if (session == scanSession) startScanning(introduce = true) }
         }
     }
 
@@ -1216,7 +1465,7 @@ class MainActivity : ComponentActivity() {
             "not_a_paper" -> Guide.NO_PAPER
             else -> null  // cut_off, numbers_not_clear: no clip, use the message
         }
-        val scanAgain = { runOnUiThread { if (session == scanSession) startScanning(announceNoPaper = false) } }
+        val scanAgain = { runOnUiThread { if (session == scanSession) startScanning(introduce = true) } }
         val message = outcome.message
         when {
             clip != null -> announceQueued(clip, session) { scanAgain() }
@@ -1252,6 +1501,7 @@ class MainActivity : ComponentActivity() {
                 if (!cannotRead) keepPaper(paperFacts(facts!!, text))
                 answerSentences = listOf(text)  // for Repeat (the phone TTS reads it again)
                 answerAudio = arrayOfNulls(1)
+                offlineAnswer = true
                 val read = firstReading.start { if (session == scanSession) enterDone(offline = true) }
                 announceTextQueued(text, if (cannotRead) AvatarState.STOP else AvatarState.TALK, session) {
                     runOnUiThread(read)
@@ -1296,6 +1546,7 @@ class MainActivity : ComponentActivity() {
         if (remember) {
             answerSentences = sentences
             answerAudio = cache
+            answerText.value = sentences.joinToString(" ")
         }
         val fetches = arrayOfNulls<CompletableFuture<ByteArray?>>(sentences.size)
 
@@ -1346,6 +1597,7 @@ class MainActivity : ComponentActivity() {
             if (remember) {
                 answerSentences = listOf(text)
                 answerAudio = arrayOfNulls(1)
+                answerText.value = text
             }
             announceTextQueued(text, AvatarState.TALK, session) { runOnUiThread(onDone) }
         }
@@ -1548,8 +1800,10 @@ class MainActivity : ComponentActivity() {
 
     private fun finishSaving() {
         val next = afterSave
+        val leave = afterLeave
         afterSave = null
-        next?.invoke()
+        afterLeave = null
+        if (leave != null) leave() else next?.invoke()
     }
 
     /** Deletes the clear masked copy of this run (if any). Never touches the encrypted waiting papers. */
@@ -1559,14 +1813,16 @@ class MainActivity : ComponentActivity() {
         ioExecutor.execute { file.delete() }
     }
 
-    /** DONE -> SCANNING (the "صوّر ورقة أخرى" button), or back from an error or a retake. */
-    private fun startScanning(announceNoPaper: Boolean) {
+    /** To the camera. [introduce] false when it is only on the way to another screen. */
+    private fun startScanning(introduce: Boolean) {
         if (!goTo(Flow.SCANNING)) return
         clearSensitive()
         // Leaving answer mode shows the preview again: it builds a new analyzer and binds the camera.
         cameraEpoch.intValue++
-        if (announceNoPaper) announce(Guide.NO_PAPER)
-        if (offline.value) checkBackend()  // the banner goes as soon as the backend answers again
+        val session = scanSession
+        val line = { if (introduce && session == scanSession) introduce(Screen.CAPTURE) }
+        // The banner goes as soon as the backend answers again; the line is then said with its voice.
+        if (offline.value) checkBackend { line() } else line()
     }
 
     // ---- Save for later (offline answer) ------------------------------------------------------------
@@ -1577,17 +1833,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Yes: the MASKED photo is encrypted into private storage. The clear copies are then deleted. */
-    private fun saveForLater() {
-        val masked = maskedCopy ?: return
+    private fun saveForLater(then: (() -> Unit)?) {
+        val masked = maskedCopy
+        if (masked == null) {
+            then?.invoke()
+            return
+        }
         maskedCopy = null
         val id = WaitingPapers.newId()  // no saved paper here: keepRecord would have taken the copy
+        val session = scanSession
         ioExecutor.execute {
             val saved = waiting.save(masked, id) != null
             masked.delete()  // saved: only the encrypted copy remains. Not saved: nothing remains.
             runOnUiThread {
                 waitingCount.intValue = waiting.count()
+                if (session != scanSession) return@runOnUiThread
                 val result = getString(if (saved) R.string.save_done else R.string.save_failed)
-                say(result, scanSession, remember = false) {}
+                say(result, session, remember = false) { if (session == scanSession) then?.invoke() }
             }
         }
     }
@@ -1673,7 +1935,7 @@ class MainActivity : ComponentActivity() {
         val id = pendingOpenPaper ?: return
         if (flow.value != Flow.SCANNING && flow.value != Flow.DONE && flow.value != Flow.PAPERS) return
         pendingOpenPaper = null
-        openSavedPaper(id)
+        whenLeaving { openSavedPaper(id) }
     }
 
     /** A paper chosen in the list, or a tapped reminder. */
@@ -1694,7 +1956,7 @@ class MainActivity : ComponentActivity() {
     /** Reads a saved paper with the answer path; then questions can be asked about it. */
     private fun showSavedPaper(saved: SavedPaper, photo: PaperPhoto?) {
         when (flow.value) {
-            Flow.DONE -> startScanning(announceNoPaper = false)
+            Flow.DONE -> startScanning(introduce = false)
             Flow.SCANNING, Flow.PAPERS -> clearSensitive()
             else -> return
         }
@@ -1702,6 +1964,7 @@ class MainActivity : ComponentActivity() {
         if (!goTo(Flow.ANSWER)) return
         releaseCamera()  // answer mode: the camera is off
         keptId = saved.id
+        detail.value = saved
         paperPhoto.value = photo
         keepPaper(saved.facts())
         val read = firstReading.start { if (session == scanSession) enterDone(offline = false, offer = false) }
@@ -1710,9 +1973,13 @@ class MainActivity : ComponentActivity() {
 
     // ---- "My papers": the list ------------------------------------------------------------------------
 
-    /** The list, on screen and read aloud; then a number, "delete", or another command. */
-    private fun openPapers() {
-        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) return
+    /**
+     * The list, on screen and read aloud; then a number, "delete", or another command. After a deletion,
+     * [message] is said instead of the screen's line and the list.
+     */
+    private fun openPapers(message: String? = null) {
+        // In the middle of a run: it is over first.
+        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) startScanning(introduce = false)
         clearSensitive()
         if (!goTo(Flow.PAPERS)) return
         releaseCamera()
@@ -1725,7 +1992,9 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (session != scanSession) return@runOnUiThread
                 setReachable(reachable)
-                if (pendingConfirm.value == null) readPapers(session)
+                if (pendingConfirm.value != null) return@runOnUiThread
+                if (message != null) say(message, session, remember = false) { listenCommand(session) }
+                else introduce(Screen.PAPERS) { readPapers(session) }
             }
         }
     }
@@ -1780,13 +2049,15 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 waitingCount.intValue = waiting.count()
                 if (session != scanSession) return@runOnUiThread
+                val done = getString(if (id == null) R.string.all_deleted else R.string.paper_deleted)
+                // The paper on screen is gone: up to the list.
+                if (detail.value != null && (id == null || id == keptId)) return@runOnUiThread openPapers(done)
                 if (id == null || id == keptId) forgetAnswer()
                 if (flow.value == Flow.PAPERS) {
                     savedPapers.value = list
                     answerSentences = emptyList()  // the list that was read is out of date
                     answerAudio = emptyArray()
                 }
-                val done = getString(if (id == null) R.string.all_deleted else R.string.paper_deleted)
                 say(done, session, remember = false) { listenCommand(session) }
             }
         }
@@ -1831,7 +2102,9 @@ class MainActivity : ComponentActivity() {
                         val said = CountDownLatch(1)
                         val ok = AtomicBoolean(false)
                         runOnUiThread {
-                            paperPhoto.value = null  // another paper is being read
+                            detail.value = null  // another paper is being read: the answer screen
+                            photoOpen.value = false
+                            paperPhoto.value = null
                             speakSentences(getString(R.string.waiting_result_intro) + " " + message, session) {
                                 ok.set(true)
                                 said.countDown()
@@ -1893,6 +2166,8 @@ class MainActivity : ComponentActivity() {
                 return@runOnUiThread
             }
             keptId = null
+            keepDecided = false
+            offlineAnswer = false
             deleteMaskedCopy()
             maskedCopy = copy
             readLater = false  // it has just been read
@@ -1990,11 +2265,19 @@ class MainActivity : ComponentActivity() {
         stopVoiceAndAudio()  // an answer by button or key ends the question prompt and the listening
         when (question) {
             Confirm.READ -> readNumbers()
-            Confirm.SAVE -> saveForLater()
+            Confirm.SAVE -> {
+                keepDecided = true
+                val leave = afterLeave
+                afterLeave = null
+                saveForLater(leave)
+            }
             Confirm.DELETE -> deleteWaiting()
             Confirm.SHARE -> shareNow()
             Confirm.REMINDER -> acceptReminder()
-            Confirm.KEEP -> keepRecord()
+            Confirm.KEEP -> {
+                keepDecided = true
+                keepRecord()
+            }
             Confirm.DELETE_ONE -> pendingDelete?.let { pendingDelete = null; deleteSaved(it.id) }
             Confirm.DELETE_ALL -> deleteSaved(null)
             Confirm.CONSENT -> {
@@ -2010,12 +2293,21 @@ class MainActivity : ComponentActivity() {
         pendingConfirm.value = null
         vibrate(this)
         stopVoiceAndAudio()
-        if (question == Confirm.SAVE) deleteMaskedCopy()  // not saved: nothing is kept
+        if (question == Confirm.SAVE) {
+            keepDecided = true
+            deleteMaskedCopy()  // not saved: nothing is kept
+            val leave = afterLeave
+            afterLeave = null
+            leave?.invoke()
+        }
         if (question == Confirm.REMINDER) {
             pendingReminderId = null  // no reminder: the paper stays saved
             finishSaving()
         }
-        if (question == Confirm.KEEP) finishSaving()
+        if (question == Confirm.KEEP) {
+            keepDecided = true
+            finishSaving()
+        }
         if (question == Confirm.DELETE_ONE || question == Confirm.DELETE_ALL) {
             pendingDelete = null
             listenCommand(scanSession)  // nothing deleted: back to the commands
@@ -2056,6 +2348,13 @@ class MainActivity : ComponentActivity() {
         readLater = false
         pendingDelete = null
         savedPapers.value = null
+        detail.value = null
+        photoOpen.value = false
+        answerText.value = ""
+        afterLeave = null
+        keepDecided = false
+        offlineAnswer = false
+        introUntil = 0
         pendingReminderId = null
         paper = null
         shareReady.value = false
@@ -2146,6 +2445,7 @@ class MainActivity : ComponentActivity() {
 
     /** Asks [question] (buttons and keys are active at once), then listens for the answer. */
     private fun askByVoice(question: Confirm) {
+        photoOpen.value = false
         val session = scanSession
         playQuestion(question) { listenYesNo(question, session) }
     }
@@ -2162,6 +2462,8 @@ class MainActivity : ComponentActivity() {
         withMic(session) {
             listenOnce(session, Guide.ASK_YESNO) { heard ->
                 if (!stillAsking() || heard == null) return@listenOnce
+                val move = voiceControl(heard.intent)?.let { destination(screen(), it) }
+                if (move != null) return@listenOnce navigate(move)
                 val asked = when (question) {
                     Confirm.SHARE -> VoiceIntent.SHARE
                     Confirm.DELETE, Confirm.DELETE_ALL -> VoiceIntent.DELETE_ALL
@@ -2246,7 +2548,8 @@ class MainActivity : ComponentActivity() {
                     "cachedAnswer=${answerIsCached(answerSentences, answerAudio)}")
                 when (command) {
                     VoiceCommand.REPEAT -> repeatAnswer { listenCommand(session) }
-                    VoiceCommand.SCAN_ANOTHER -> scanAnotherAction()
+                    VoiceCommand.SCAN_ANOTHER, VoiceCommand.GO_BACK ->
+                        voiceControl(heard.intent)?.let { destination(screen(), it) }?.let { navigate(it) }
                     VoiceCommand.READ_NUMBERS -> requestRead()
                     VoiceCommand.SHARE ->
                         if (paper?.canShare == true) requestShare(confirmed = heard.affirmed)
@@ -2256,7 +2559,8 @@ class MainActivity : ComponentActivity() {
                         speechSeq++  // a replay that was running is over
                         vibrate(this)
                     }
-                    VoiceCommand.MY_PAPERS -> if (flow.value == Flow.PAPERS) readPapers(session) else openPapers()
+                    VoiceCommand.MY_PAPERS ->
+                        if (screen() == Screen.PAPERS) readPapers(session) else navigate(Screen.PAPERS)
                     VoiceCommand.NEXT_DEADLINE -> speakFromPapers(session) { speaker.nextDeadline(it) }
                     VoiceCommand.TOTAL_DUE -> speakFromPapers(session) { speaker.totalDue(it) }
                     VoiceCommand.DELETE_ALL -> requestDeleteAll()
@@ -2403,6 +2707,7 @@ class MainActivity : ComponentActivity() {
         const val VOICE = "Voice"
         const val FLOW = "Flow"
         const val MAX_CHUNK_CHARS = 400
+        const val INTRO_MAX_MS = 10_000L  // scan guidance never waits longer for the camera's line
         const val KEY_CONSENT = "consent_process"
     }
 }

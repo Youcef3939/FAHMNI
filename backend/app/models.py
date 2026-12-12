@@ -149,6 +149,7 @@ class IntentName(str, Enum):
     TOTAL_DUE = "total_due"
     ASK_ISSUER = "ask_issuer"
     DELETE_ALL = "delete_all"
+    GO_BACK = "go_back"
     UNKNOWN = "unknown"  # nothing or several intents matched: the app must confirm
 
 

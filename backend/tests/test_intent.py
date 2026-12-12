@@ -161,8 +161,39 @@ def test_whisper_prompt_is_short_and_starts_with_the_most_useful_commands():
     ]
     # every item is a command the backend understands
     assert all(match_intent(item)[0] is not I.UNKNOWN for item in items)
-    used_by_the_app = {I.ASK_AMOUNT, I.ASK_DEADLINE, I.ASK_WHERE_TO_GO, I.ASK_ISSUER, I.SHARE, I.READ_NUMBERS}
+    used_by_the_app = {
+        I.ASK_AMOUNT, I.ASK_DEADLINE, I.ASK_WHERE_TO_GO, I.ASK_ISSUER, I.SHARE, I.READ_NUMBERS, I.GO_BACK,
+    }
     assert used_by_the_app <= {match_intent(item)[0] for item in items}
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "ارجع", "رجّعني", "رجعني", "رجوع", "للور", "الرئيسية", "الرئيسيه", "أرجع", "اِرْجَعْ!", "ارجع للور",
+        "يعطيك الصحة رجعني للرئيسية",
+    ],
+)
+def test_go_back(phrase):
+    assert match_command(phrase) == (I.GO_BACK, 0.9, False)
+
+
+@pytest.mark.parametrize("phrase", ["رجع", "نرجع", "ارجعلي", "للورقة", "رئيسية"])
+def test_go_back_needs_whole_words(phrase):
+    assert match_intent(phrase) == (I.UNKNOWN, 0.0)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["آه ارجع", "ايه باهي رجعني", "ارجع، نعم", "لا ارجع", "ارجع وقف", "عاود للور", "أوراقي ولا الرئيسية"],
+)
+def test_go_back_with_yes_or_another_command_is_unknown(phrase):
+    assert match_command(phrase) == (I.UNKNOWN, 0.0, False)
+
+
+def test_the_endpoint_reports_go_back():
+    body = call_intent(SpeechSaying("ارجع")).json()
+    assert (body["intent"], body["affirmed"], body["needs_confirmation"]) == ("go_back", False, False)
 
 
 # ---- "yes" together with one command -----------------------------------------------

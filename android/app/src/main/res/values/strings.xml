@@ -11,7 +11,6 @@
     <string name="welcome">مرحبا بيك في فهّمني. حُطّ الورقة على الطاولة وحرّك التليفون فوقها شوية شوية.</string>
 
     <string name="my_papers">أوراقي</string>
-    <string name="my_papers_description">أوراقي. زر لفتح الأوراق اللي قريتهم قبل.</string>
     <string name="repeat">عاود</string>
     <string name="repeat_description">عاود. اسمع آخر جملة مرة أخرى.</string>
 
@@ -102,6 +101,20 @@
     <string name="summary_deadline_passed">آخر أجل: %1$s، وفات.</string>
     <string name="summary_date">التاريخ: %1$s.</string>
 
+    <!-- Navigation: the bar at the bottom, the photo, and the line said on entering a screen.
+         PLACEHOLDER Derja, to be checked by a native speaker. -->
+    <string name="nav_new_paper">ورقة جديدة</string>
+    <string name="nav_new_paper_description">ورقة جديدة. زر باش ترجع للكاميرا.</string>
+    <string name="nav_papers_description">أوراقي. زر باش تمشي للأوراق المسجّلة.</string>
+    <string name="nav_here">%1$s. أنت هوني.</string>
+    <string name="open_photo">كبّر التصويرة</string>
+    <string name="close_photo">سكّر</string>
+    <string name="close_photo_description">سكّر التصويرة وارجع للورقة.</string>
+    <string name="intro_capture">أنت في الكاميرا. قرّب الورقة، وإلا اضغط زر الصوت لفوق باش تمشي لأوراقك.</string>
+    <string name="intro_papers">أنت في أوراقي. قول ورقة جديدة باش ترجع للكاميرا.</string>
+    <string name="intro_detail">أنت في ورقة من أوراقك. قول ارجع باش ترجع لأوراقك، وإلا ورقة جديدة.</string>
+    <string name="intro_photo">أنت في التصويرة. قول ارجع، وإلا اضغط على سكّر.</string>
+
     <!-- Shown on screen while the backend cannot be reached -->
     <string name="offline_banner">بلا إنترنت</string>
 
@@ -141,8 +154,6 @@
     <string name="delete_paper_description">امسح الورقة. %1$s</string>
     <string name="delete_all">امسح الكل</string>
     <string name="delete_all_description">امسح أوراقك الكل. زر. نسألك قبل ما نمسح.</string>
-    <string name="back">ارجع</string>
-    <string name="back_description">ارجع للكاميرا.</string>
 
     <!-- Answers to questions by voice. PLACEHOLDER Derja, to be checked by a native speaker. -->
     <string name="answer_amount">المبلغ %1$s.</string>
@@ -197,6 +208,4 @@
     <string name="reminder_title_issuer">ورقة من %1$s</string>
     <string name="reminder_title">ورقة</string>
     <string name="reminder_text">الأجل الأخير %1$s. اضغط باش نسمعك الورقة.</string>
-    <string name="scan_another">صوّر ورقة أخرى</string>
-    <string name="scan_another_description">صوّر ورقة أخرى. زر باش نبدا مسح جديد.</string>
 </resources>

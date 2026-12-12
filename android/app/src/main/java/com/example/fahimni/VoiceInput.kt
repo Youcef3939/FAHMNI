@@ -19,7 +19,7 @@ import java.util.Locale
 enum class VoiceIntent {
     YES, NO, REPEAT, SCAN_ANOTHER, READ_NUMBERS, STOP,
     ASK_AMOUNT, ASK_DEADLINE, ASK_WHERE_TO_GO, ASK_ISSUER, SHARE,
-    MY_PAPERS, NEXT_DEADLINE, TOTAL_DUE, DELETE_ALL, UNKNOWN;
+    MY_PAPERS, NEXT_DEADLINE, TOTAL_DUE, DELETE_ALL, GO_BACK, UNKNOWN;
 
     companion object {
         /** The "intent" of the /intent answer. null, "unknown", and any intent the app does not use: [UNKNOWN]. */
@@ -39,6 +39,7 @@ enum class VoiceIntent {
             "next_deadline" -> NEXT_DEADLINE
             "total_due" -> TOTAL_DUE
             "delete_all" -> DELETE_ALL
+            "go_back" -> GO_BACK
             else -> UNKNOWN
         }
     }
@@ -116,6 +117,9 @@ enum class VoiceCommand {
     /** "My papers". */
     MY_PAPERS, NEXT_DEADLINE, TOTAL_DUE, DELETE_ALL,
 
+    /** One screen up (see [destination]). */
+    GO_BACK,
+
     /** Any other question of two words or more: POST /ask. */
     ASK_FREE,
 
@@ -139,6 +143,7 @@ fun commandFor(intent: VoiceIntent, transcript: String, hasSensitive: Boolean): 
     VoiceIntent.NEXT_DEADLINE -> VoiceCommand.NEXT_DEADLINE
     VoiceIntent.TOTAL_DUE -> VoiceCommand.TOTAL_DUE
     VoiceIntent.DELETE_ALL -> VoiceCommand.DELETE_ALL
+    VoiceIntent.GO_BACK -> VoiceCommand.GO_BACK
     VoiceIntent.ASK_AMOUNT -> VoiceCommand.ASK_AMOUNT
     VoiceIntent.ASK_DEADLINE -> VoiceCommand.ASK_DEADLINE
     VoiceIntent.ASK_WHERE_TO_GO -> VoiceCommand.ASK_WHERE_TO_GO

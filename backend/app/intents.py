@@ -47,13 +47,14 @@ INTENT_PHRASES: dict[IntentName, tuple[str, ...]] = {
     IntentName.TOTAL_DUE: ("شنوة لازمني نخلّص", "قداش لازمني في الكل"),
     IntentName.ASK_ISSUER: ("شكون باعثها", "من عند شكون"),
     IntentName.DELETE_ALL: ("امسح الكل", "امسح كل الأوراق"),
+    IntentName.GO_BACK: ("ارجع", "رجّعني", "رجوع", "للور", "الرئيسية"),
 }
 MATCH_CONFIDENCE = 0.9
 # Words that bias Whisper towards the commands the app understands (public, no user data). Kept
 # under 150 characters for Groq's prompt limit, with the commands the app acts on first.
 WHISPER_PROMPT = (
     "آه، نعم، لا، عاود، وقف، ورقة أخرى، قداش، وقتاش، وين نمشي، شكون باعثها، ابعثها، "
-    "اقرا الأرقام، باهي، بلاش، خلاص، امسح الكل، أقرب أجل، أوراقي"
+    "اقرا الأرقام، باهي، بلاش، خلاص، امسح الكل، أقرب أجل، أوراقي، ارجع"
 )
 _ALEF_YA_TA = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه"})
 
@@ -84,7 +85,7 @@ def match_command(transcript: str) -> tuple[IntentName, float, bool]:
     """(intent, confidence, affirmed) for what the transcript clearly asks, else UNKNOWN.
 
     "Yes" said together with exactly one other command ("آه ابعثها") is that command with
-    affirmed set. "No" together with anything else is never guessed.
+    affirmed set. "No" together with anything else is never guessed, nor "yes" with "go back".
     """
     words = normalize_transcript(transcript)
     found = [
@@ -101,7 +102,11 @@ def match_command(transcript: str) -> tuple[IntentName, float, bool]:
             continue  # already part of a longer phrase
         used.update(span)
         intents.add(intent)
-    affirmed = len(intents) == 2 and IntentName.YES in intents and IntentName.NO not in intents
+    affirmed = (
+        len(intents) == 2
+        and IntentName.YES in intents
+        and not intents & {IntentName.NO, IntentName.GO_BACK}
+    )
     if affirmed:
         intents.discard(IntentName.YES)
     if len(intents) == 1:

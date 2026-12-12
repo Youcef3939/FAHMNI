@@ -247,7 +247,8 @@ class MainActivity : ComponentActivity() {
         val decidedAt = SystemClock.elapsedRealtime()
         val text = getString(guide.text)
         val isScanGuidance = guide != Guide.CAPTURED && guide != Guide.PERMISSION &&
-            guide != Guide.DENIED && guide != Guide.MASKED
+            guide != Guide.DENIED && guide != Guide.MASKED && guide != Guide.CONSENT &&
+            guide != Guide.ASK_YESNO && guide != Guide.COMMANDS_HELP && guide != Guide.NOT_UNDERSTOOD
         if (isScanGuidance) lastGuidance = guide
         val wait = when {
             guide == Guide.PERMISSION || guide == Guide.DENIED -> ScanConfig.PREPARE_WAIT_MS
@@ -809,26 +810,14 @@ class MainActivity : ComponentActivity() {
     private fun hasConsent() = prefs.getBoolean(KEY_CONSENT, false)
 
     /**
-     * The consent text, once, before the first upload. It is spoken first (/tts, or the phone TTS if
-     * that fails), and only when it has ended do the yes / no buttons appear. Yes is remembered.
+     * The consent, once, before the first upload. The recording (res/raw/guide_consent) plays first, and
+     * only when it has ended do the yes / no buttons appear. Yes is remembered.
      */
     private fun askConsent(maskedFile: File, session: Int) {
         pendingUpload = maskedFile
-        val text = getString(R.string.backend_consent)
-        CompletableFuture.supplyAsync({
-            try { backend.tts(text) } catch (_: BackendException) { null }
-        }, ttsExecutor).whenComplete { bytes, _ ->
-            runOnUiThread {
-                if (session != scanSession) return@runOnUiThread
-                enqueueSound(session) { done ->
-                    showSentence(text)
-                    vibrate(this)
-                    playSentence(text, bytes) {
-                        done()
-                        runOnUiThread { if (session == scanSession) pendingConfirm.value = Confirm.CONSENT }
-                    }
-                }
-            }
+        // The recording guide_consent, through the sound queue. Yes / no appear when it has ended.
+        announceQueued(Guide.CONSENT, session) {
+            runOnUiThread { if (session == scanSession) pendingConfirm.value = Confirm.CONSENT }
         }
     }
 

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from .config import Settings
 from .images import ImageDecodeError, sanitize_image
+from .intents import INTENT_PHRASES, match_intent  # noqa: F401  (re-exported)
 from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
@@ -54,55 +55,6 @@ IMAGE_SIGNATURES = {
 }
 DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
 MAX_TTS_BODY_BYTES = 8 * 1024
-INTENT_PHRASES: dict[IntentName, tuple[str, ...]] = {
-    IntentName.STOP: ("حبس", "حّبس", "وقف", "stop", "arrête", "arrête ça"),
-    IntentName.REPEAT: ("عاود", "عاودلي", "répète", "répéter", "repeat", "encore"),
-    IntentName.ASK_AMOUNT: (
-        "قداش",
-        "قداش لازم نخلص",
-        "المبلغ",
-        "combien",
-        "montant",
-    ),
-    IntentName.ASK_DEADLINE: (
-        "وقتاش",
-        "آخر أجل",
-        "وقت الخلاص",
-        "date limite",
-        "c'est pour quand",
-    ),
-    IntentName.ASK_WHERE_TO_GO: (
-        "وين نمشي",
-        "وين نخلص",
-        "وين نعمل",
-        "où payer",
-        "où aller",
-    ),
-    IntentName.TAKE_PHOTO: (
-        "صوّر",
-        "صورلي",
-        "خذ تصويرة",
-        "scanner",
-        "prends une photo",
-    ),
-    IntentName.FIND_SAVED_PAPER: (
-        "وراقي",
-        "جيبلي الفاتورة",
-        "الفاتورة القديمة",
-        "فاتورة steg الشهر الفايت",
-        "papier sauvegardé",
-        "mes anciennes factures",
-    ),
-}
-
-
-def match_intent(transcript: str) -> tuple[IntentName | None, float]:
-    normalized = " ".join(transcript.casefold().split())
-    for intent, phrases in INTENT_PHRASES.items():
-        if any(phrase.casefold() in normalized for phrase in phrases):
-            return intent, 0.9
-    return None, 0.0
-
 
 class ApiError(HTTPException):
     """HTTP error carrying a short machine-readable ``reason`` code."""
@@ -377,19 +329,18 @@ def create_app(
             async with measure_step(request_id, "transcribe"):
                 transcript = await orchestrator.transcribe(recording, content_type)
         except ProviderError as exc:
-            raise provider_unavailable(
-                exc, "Speech recognition is unavailable. Please use the buttons."
-            ) from exc
+            if exc.reason != "no_content":
+                raise provider_unavailable(
+                    exc, "Speech recognition is unavailable. Please use the buttons."
+                ) from exc
+            transcript = ""  # silence: answer "unknown" so the app asks again
         matched_intent, confidence = match_intent(transcript)
         return IntentResponse(
             transcript=transcript,
             intent=matched_intent,
             confidence=confidence,
-            needs_confirmation=(
-                matched_intent is not None
-                and matched_intent is not IntentName.STOP
-                and confidence < 0.8
-            ),
+            # Never guess: nothing or several matches means the app must confirm.
+            needs_confirmation=matched_intent is IntentName.UNKNOWN or confidence < 0.8,
         )
 
     @app.get("/papers", response_model=PapersResponse)

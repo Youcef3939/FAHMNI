@@ -342,7 +342,10 @@ async def test_gemini_tts_returns_wav_built_from_pcm():
             },
         )
 
-    settings = Settings(gemini_api_key="g-key")
+    settings = Settings(
+        gemini_api_key="g-key",
+        gemini_tts_style="Speak slowly and clearly in a warm Tunisian Derja accent",
+    )
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         provider = GeminiTTS(settings, client)
         audio = await provider.synthesize("مرحبا")
@@ -550,3 +553,50 @@ def test_endpoint_uses_the_fallback_when_the_provider_is_busy(tmp_path):
     with make_client(tmp_path, {"azure": azure, "elevenlabs": eleven}) as client:
         response = post_tts(client, {"text": "مرحبا", "provider": "azure"})
     assert response.status_code == 200 and response.content == "mp3:مرحبا".encode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("style", "expected"),
+    [
+        ("", "مرحبا"),  # the default: no style, the request text is just the text
+        ("   ", "مرحبا"),
+        ("Speak in a Tunisian accent", "Speak in a Tunisian accent: مرحبا"),
+        ("  calm and slow  ", "calm and slow: مرحبا"),
+    ],
+)
+async def test_gemini_style_is_an_optional_prefix_only_when_set(style, expected):
+    prompts = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        prompts.append(body["contents"][0]["parts"][0]["text"])
+        # The style must be an instruction, not part of what is voiced: it is never sent
+        # as a second text part and the only text Gemini is asked to speak follows "<style>: ".
+        assert len(body["contents"][0]["parts"]) == 1
+        return _gemini_audio_response(b"\x01\x00" * 10)
+
+    settings = Settings(gemini_api_key="g-key", gemini_tts_style=style)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await GeminiTTS(settings, client).synthesize("مرحبا")
+    assert prompts == [expected]
+
+
+def test_gemini_style_defaults_to_empty_and_is_read_from_the_environment(monkeypatch):
+    monkeypatch.delenv("GEMINI_TTS_STYLE", raising=False)
+    assert Settings().gemini_tts_style == ""
+    monkeypatch.setenv("GEMINI_TTS_STYLE", "calm")
+    assert Settings.from_env().gemini_tts_style == "calm"
+
+
+@pytest.mark.asyncio
+async def test_gemini_logs_never_contain_the_text_or_the_style(caplog):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "zzsecretzz"})
+
+    settings = Settings(gemini_api_key="g-key", gemini_tts_style="stylemarker")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(ProviderError):
+                await GeminiTTS(settings, client).synthesize("zzsecretzz")
+    assert all("zzsecretzz" not in r.getMessage() for r in caplog.records)

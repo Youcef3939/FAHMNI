@@ -7,3 +7,4 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 .tts_cache/
+scripts_tmp/

@@ -96,6 +96,11 @@ class IntentName(str, Enum):
     REPEAT = "repeat"
     STOP = "stop"
     FIND_SAVED_PAPER = "find_saved_paper"
+    YES = "yes"
+    NO = "no"
+    SCAN_ANOTHER = "scan_another"
+    READ_NUMBERS = "read_numbers"
+    UNKNOWN = "unknown"  # nothing or several intents matched: the app must confirm
 
 
 class IntentResponse(BaseModel):

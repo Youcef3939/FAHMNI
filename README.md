@@ -62,7 +62,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 
 - `APP_KEY`: shared secret the app sends as `X-App-Key`. Without it every endpoint except `/health` answers 401.
 - `GEMINI_API_KEY` and `GROQ_API_KEY`: document reading and voice commands.
-- `TTS_PROVIDER` (`elevenlabs` default, `azure`, or `gemini`), `TTS_FALLBACK` (comma-separated, default `elevenlabs`: tried in order after one retry when the provider is busy, unavailable or returns no audio) and the keys: `ELEVENLABS_API_KEY`/`ELEVENLABS_VOICE_ID`/`ELEVENLABS_MODEL`, `AZURE_SPEECH_KEY`/`AZURE_SPEECH_REGION`, or `GEMINI_TTS_MODEL`/`GEMINI_TTS_VOICE`/`GEMINI_TTS_STYLE`.
+- `TTS_PROVIDER` (`elevenlabs` default, `azure`, or `gemini`), `TTS_FALLBACK` (comma-separated, default `elevenlabs`: tried in order after one retry when the provider is busy, unavailable or returns no audio) and the keys: `ELEVENLABS_API_KEY`/`ELEVENLABS_VOICE_ID`/`ELEVENLABS_MODEL`, `AZURE_SPEECH_KEY`/`AZURE_SPEECH_REGION`, or `GEMINI_TTS_MODEL`/`GEMINI_TTS_VOICE`/`GEMINI_TTS_STYLE` (optional, empty by default).
 - `DEBUG=true` enables `/docs`, `/redoc` and `/openapi.json` (off by default).
 
 Never commit credentials: `.env` and `.env.*` are ignored, `.env.example` is the template. The bundled STEG utility-bill procedure is based on the official payment instructions linked in the JSON record and was reviewed on 2026-12-11. Recheck the page before using it with real users.

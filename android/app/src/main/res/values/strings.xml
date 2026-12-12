@@ -80,7 +80,11 @@
     <string name="waiting_deleted">مسحت الأوراق.</string>
 
     <!-- Consent before the first upload -->
-    <string name="backend_consent">باش نقرا الورقة، نبعث صورتها لـ Google Gemini. نخبّي الأرقام الحساسة قبل ما نبعث، و ما نخزّنش الصورة. الجملة اللي تسمعها تتبعث لمزوّد الصوت المهيّأ في السيرفر، ويمكن زادة لمزوّد بديل: ElevenLabs، Microsoft Azure، ولا Google Gemini. إذا تحب، نقراها في التليفون برك. تسمحلي نبعث؟</string>
+    <string name="backend_consent">باش نفهم الورقة، نبعث صورتها لخدمة ذكاء اصطناعي من جوجل. قبل ما نبعثها، نغطّي أرقام البطاقة والبنك والبطاقة الوطنية. أما الباقي ممكن الخدمة تقراه. وبعدها الجواب يتحوّل لصوت بخدمة خارجية، جوجل ولا إلفنلابس. تحب نكمل؟ اضغط آه ولا لا.</string>
+    <!-- Recorded prompts (placeholder Derja until the clips are recorded) -->
+    <string name="ask_yesno">جاوبني بأيه ولا لا.</string>
+    <string name="commands_help">تنجّم تضغط على عاود باش نعاود، ولا على صوّر ورقة أخرى باش نبدا من جديد.</string>
+    <string name="not_understood">ما فهمتش. عاود من فضلك.</string>
     <!-- Share with a trusted person (placeholder Derja, to be corrected) -->
     <string name="share_button">ابعثها لشخص نثق فيه</string>
     <string name="share_button_description">ابعثها لشخص نثق فيه. زر باش نبعث ملخّص الورقة، من غير الصورة.</string>

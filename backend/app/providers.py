@@ -6,6 +6,7 @@ from typing import Protocol
 import httpx
 
 from .config import Settings
+from .intents import WHISPER_PROMPT
 from .models import DocumentFields, Explanation
 
 
@@ -255,7 +256,11 @@ class GroqWhisperProvider:
             response = await self.client.post(
                 "https://api.groq.com/openai/v1/audio/transcriptions",
                 headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
-                data={"model": self.settings.groq_model, "language": "ar"},
+                data={
+                    "model": self.settings.groq_model,
+                    "language": "ar",
+                    "prompt": WHISPER_PROMPT,
+                },
                 files={"file": ("voice-input", audio, content_type)},
             )
             response.raise_for_status()

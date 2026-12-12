@@ -22,6 +22,8 @@ enum class Guide(
     @param:StringRes val text: Int,
     val avatar: AvatarState,
     val buzz: Buzz,
+    /** False: if the recording is missing, the text is only shown (never spoken by the phone's TTS). */
+    val speakIfMissing: Boolean = true,
 ) {
     WELCOME("welcome", R.string.welcome, AvatarState.TALK, Buzz.ONE),
     NO_PAPER("no_paper", R.string.scan_no_paper, AvatarState.TALK, Buzz.ONE),
@@ -35,6 +37,11 @@ enum class Guide(
     PERMISSION("permission", R.string.permission_rationale, AvatarState.TALK, Buzz.ONE),
     DENIED("denied", R.string.permission_denied, AvatarState.STOP, Buzz.TWO),
     MASKED("masked", R.string.sensitive_masked, AvatarState.TALK, Buzz.ONE),  // no recording yet: TTS
+    CONSENT("consent", R.string.backend_consent, AvatarState.TALK, Buzz.ONE),
+    // Recorded prompts. Until the mp3 is in res/raw, the placeholder text is shown and nothing is spoken.
+    ASK_YESNO("ask_yesno", R.string.ask_yesno, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    COMMANDS_HELP("commands_help", R.string.commands_help, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    NOT_UNDERSTOOD("not_understood", R.string.not_understood, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),
 }
 
 /**
@@ -161,7 +168,8 @@ class AudioPlayer(
             source = "recording"
         } else {
             source = if (clip != null) "tts (not loaded)" else "tts"
-            val speech = tts()
+            val mayUseTts = Guide.entries.firstOrNull { it.key == key }?.speakIfMissing ?: true
+            val speech = if (mayUseTts) tts() else null
             if (speech != null) speech.speak(fallbackText, onDone) else nothingPlays = true
         }
         onStart()

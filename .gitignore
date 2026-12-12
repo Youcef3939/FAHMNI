@@ -11,3 +11,6 @@ scripts_tmp/
 # Local speech samples and request bodies
 backend/*.wav
 backend/body_*.json
+
+# Generated demo papers
+demo/papers/

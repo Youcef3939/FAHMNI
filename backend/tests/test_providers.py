@@ -5,7 +5,7 @@ import pytest
 
 from app.config import Settings
 from app.models import DocumentFields, Explanation
-from app.providers import AzureSpeechProvider, GeminiProvider, GroqWhisperProvider
+from app.providers import GeminiProvider, GroqWhisperProvider
 
 
 @pytest.mark.asyncio
@@ -88,27 +88,3 @@ async def test_groq_transcribes_audio_using_configured_model():
         transcript = await provider.transcribe(b"voice-sample", "audio/mpeg")
 
     assert transcript == "قداش؟"
-
-
-@pytest.mark.asyncio
-async def test_azure_speech_uses_token_and_returns_audio():
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/issueToken"):
-            assert request.headers["Ocp-Apim-Subscription-Key"] == "azure-key"
-            return httpx.Response(200, text="speech-token")
-        assert request.headers["authorization"] == "Bearer speech-token"
-        assert "xml:lang='ar-TN'" in request.content.decode("utf-8")
-        assert "&lt;&amp;" in request.content.decode("utf-8")
-        return httpx.Response(200, content=b"mp3-audio")
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = AzureSpeechProvider(
-            Settings(
-                azure_speech_key="azure-key",
-                azure_speech_region="westeurope",
-            ),
-            client,
-        )
-        audio = await provider.synthesize("نص <&")
-
-    assert audio == b"mp3-audio"

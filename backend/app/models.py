@@ -1,8 +1,13 @@
 from datetime import datetime
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+RetakeReason = Literal["too_dark", "blurry", "cut_off", "numbers_not_clear", "not_a_paper"]
+QUALITY_ISSUES = ("too_dark", "blurry", "cut_off", "not_a_paper")
+_NULL_WORDS = {"", "null", "none", "n/a", "na", "-"}
 
 
 class DocumentFields(BaseModel):
@@ -10,9 +15,42 @@ class DocumentFields(BaseModel):
     issuer: str | None = None
     amount: str | None = None
     deadline: str | None = None
+    # The date printed on a paper that is already settled (a payment receipt); null otherwise.
+    date: str | None = None
     action: str | None = None
     confidence: float = Field(ge=0, le=1)
     readable: bool
+    # Internal hint from the model about why a photo is poor; never serialized.
+    quality_issue: str | None = Field(default=None, exclude=True)
+
+    @field_validator("issuer", "amount", "deadline", "date", "action", mode="before")
+    @classmethod
+    def _scalar_to_text(cls, value: Any) -> Any:
+        # Models sometimes return a bare number (42.5) or "null" where a string is expected.
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return str(value)
+        if isinstance(value, str) and value.strip().casefold() in _NULL_WORDS:
+            return None
+        return value
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _percent_to_fraction(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            try:
+                value = float(value.strip().rstrip("%"))
+            except ValueError:
+                return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 1 < value <= 100:
+            return value / 100
+        return value
+
+    @field_validator("quality_issue", mode="before")
+    @classmethod
+    def _known_quality_issue(cls, value: Any) -> Any:
+        return value if value in QUALITY_ISSUES else None
 
 
 class ProcedureSource(BaseModel):
@@ -35,15 +73,19 @@ class Explanation(BaseModel):
 
 class AnalyzeResponse(BaseModel):
     paper_id: str | None = None
-    outcome: Literal["answered", "retake", "unsupported"]
+    outcome: Literal["answered", "read_only", "retake", "unsupported"]
     retake: bool
+    reason: RetakeReason | None = None
     message: str
     fields: DocumentFields | None = None
     checklist: list[str] = Field(default_factory=list)
     sources: list[ProcedureSource] = Field(default_factory=list)
     confidence: float
-    audio_base64: str | None = None
-    audio_content_type: str | None = None
+
+
+class TTSRequest(BaseModel):
+    text: str
+    provider: str | None = None
 
 
 class IntentName(str, Enum):

@@ -32,7 +32,7 @@ def norm(s): return ''.join(c for c in str(s or '') if c.isdigit() or c=='.')
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--url',default='http://localhost:8000/analyze')
     ap.add_argument('--manifest',default='manifest.json'); ap.add_argument('--app-key',default=os.environ.get('APP_KEY') or app_key_from_backend_env()); a=ap.parse_args()
-    cases=json.load(open(a.manifest)); rows=[]; lat=[]
+    cases=json.load(open(a.manifest,encoding='utf-8')); rows=[]; lat=[]
     for c in cases:
         resp=None
         for attempt in range(4):
@@ -51,6 +51,8 @@ def main():
         if 'amount' in c: checks.append(('amount', norm(f.get('amount'))==norm(c['amount'])))
         if 'deadline' in c: checks.append(('deadline', c['deadline'] in str(f.get('deadline') or '')))
         if 'issuer' in c: checks.append(('issuer', c['issuer'].lower() in str(f.get('issuer') or '').lower()))
+        if 'message_contains' in c: checks.append(('answer', all(s in str(resp.get('message')) for s in c['message_contains'])))
+        if 'message_excludes' in c: checks.append(('no_wrong_name', not any(s in str(resp.get('message')) for s in c['message_excludes'])))
         outcome_ok = resp.get('outcome')==c.get('expected_outcome')
         rows.append((c['file'], resp.get('outcome'), f"outcome_ok={outcome_ok} "+' '.join(f"{k}={'OK' if v else 'WRONG'}" for k,v in checks)+f" conf={resp.get('confidence')} {dt:.1f}s"))
     for r in rows: print(*r)

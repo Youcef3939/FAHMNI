@@ -30,6 +30,8 @@ sealed interface OnlineOutcome {
     class Answer(
         val message: String, val fields: AnswerFields? = null,
         val steps: List<String> = emptyList(),  // the verified steps of the procedure, for /ask
+        val docType: String? = null,    // the paper's type; "fields" is absent for a medical or identity paper
+        val typeLabel: String? = null,  // its Derja name
     ) : OnlineOutcome
 
     /** outcome "retake": [reason] is too_dark, blurry, cut_off, numbers_not_clear or not_a_paper. */
@@ -109,8 +111,12 @@ class BackendClient {
                 logAnalyze(json)
                 when (json.text("outcome")) {
                     "answered", "read_only" ->
-                        json.text("message")?.let { OnlineOutcome.Answer(it, answerFields(json), steps(json)) }
-                            ?: OnlineOutcome.Failed
+                        json.text("message")?.let {
+                            OnlineOutcome.Answer(
+                                it, answerFields(json), steps(json),
+                                docType = json.text("doc_type"), typeLabel = json.text("type_label"),
+                            )
+                        } ?: OnlineOutcome.Failed
                     "retake" -> OnlineOutcome.Retake(json.text("reason"), json.text("message"))
                     else -> OnlineOutcome.Failed
                 }

@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -182,6 +183,7 @@ class MainActivity : ComponentActivity() {
     private val detail = mutableStateOf<SavedPaper?>(null)  // the saved paper on screen (DETAIL)
     private val photoOpen = mutableStateOf(false)           // its photo, full screen (PHOTO)
     private val answerText = mutableStateOf("")             // the last answer, shown under the photo
+    private val shownType = mutableStateOf<String?>(null)   // the type of the paper on the answer screen
     private var afterLeave: (() -> Unit)? = null            // where the user is going once "save it?" is answered
     private var keepDecided = false                         // "save it?" was answered for this paper
     private var offlineAnswer = false                       // the answer on screen was read on the phone
@@ -889,6 +891,7 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     FahimniAvatar(state = avatarState, modifier = Modifier.size(220.dp))
                 }
+                TypeHeading(shownType.value)
                 if (message != null) MessageCard(message.text, 0)
                 YesNoButtons(onYes, onNo)
             } else {
@@ -905,6 +908,7 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             FahimniAvatar(state = avatarState, modifier = Modifier.size(160.dp))
                         }
+                        TypeHeading(shownType.value)
                         if (message != null) MessageCard(message.text, 0)
                         ZoneLabel(Icons.Default.Refresh, stringResource(R.string.repeat))
                     }
@@ -963,6 +967,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    TypeHeading(speaker.typeLabel(saved.facts()))
                     if (photo != null) {
                         Image(
                             bitmap = photo.image,
@@ -1085,6 +1090,18 @@ class MainActivity : ComponentActivity() {
             }
             BottomBar(Screen.PAPERS)
         }
+    }
+
+    /** What kind of paper this is, in large letters. */
+    @Composable
+    private fun TypeHeading(label: String?) {
+        if (label == null) return
+        Text(
+            text = label,
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 
     @Composable
@@ -1438,7 +1455,7 @@ class MainActivity : ComponentActivity() {
                 when (outcome) {
                     is OnlineOutcome.Answer ->
                         if (outcome.message.isBlank()) failAndScanAgain(session)
-                        else answerOnline(outcome.message, outcome.fields, outcome.steps, session)
+                        else answerOnline(outcome, session)
                     is OnlineOutcome.Retake -> retake(outcome, session)
                     // A backend error: guide_fail, then scan again. Never the on-device read.
                     OnlineOutcome.Failed, OnlineOutcome.NotAvailable -> {
@@ -1477,16 +1494,13 @@ class MainActivity : ComponentActivity() {
     // ---- ANSWER -----------------------------------------------------------------------------------
 
     /** Online: the backend message, sentence by sentence through /tts. */
-    private fun answerOnline(message: String, fields: AnswerFields?, steps: List<String>, session: Int) {
+    private fun answerOnline(answer: OnlineOutcome.Answer, session: Int) {
         if (!goTo(Flow.ANSWER)) return
-        keepPaper(
-            PaperFacts(
-                fields?.type, fields?.issuer, fields?.amount, fields?.deadline, fields?.date,
-                recap = message, steps = steps,
-            )
-        )
+        val facts = paperFacts(answer)
+        keepPaper(facts)
+        if (facts.refused) deleteMaskedCopy()  // medical or identity: the photo goes at once
         val read = firstReading.start { if (session == scanSession) enterDone(offline = false) }
-        speakSentences(message, session) { runOnUiThread(read) }
+        speakSentences(answer.message, session) { runOnUiThread(read) }
     }
 
     /** No connection, or no consent: read the masked photo on the phone and say what was found. */
@@ -2069,6 +2083,7 @@ class MainActivity : ComponentActivity() {
         paperPhoto.value = null
         paper = null
         shareReady.value = false
+        shownType.value = null
         answerSentences = emptyList()
         answerAudio = emptyArray()
     }
@@ -2092,10 +2107,18 @@ class MainActivity : ComponentActivity() {
                     try {
                         if (!waiting.decrypt(paper, temp)) { waiting.deletePhoto(paper); continue }
                         val outcome = backend.read(temp)
-                        val message = when (outcome) {
+                        var message = when (outcome) {
                             is OnlineOutcome.Answer -> outcome.message
                             is OnlineOutcome.Retake -> outcome.message.orEmpty()
                             else -> break  // an error: keep the paper
+                        }
+                        val answer = outcome as? OnlineOutcome.Answer
+                        // Medical or identity: deleted now, also if the sentence below is cut off.
+                        val refused = answer != null && isRefused(answer.docType, answer.fields?.type)
+                        if (refused) {
+                            waiting.refuse(paper)
+                            message += " " + getString(R.string.waiting_refused_deleted)
+                            runOnUiThread { waitingCount.intValue = waiting.count() }
                         }
                         // Speak the result, wait until it has been said, then delete the paper.
                         val session = scanSession
@@ -2105,6 +2128,8 @@ class MainActivity : ComponentActivity() {
                             detail.value = null  // another paper is being read: the answer screen
                             photoOpen.value = false
                             paperPhoto.value = null
+                            if (refused) forgetAnswer()  // nothing left to save, send or ask about
+                            shownType.value = speaker.cleanLabel(answer?.typeLabel)
                             speakSentences(getString(R.string.waiting_result_intro) + " " + message, session) {
                                 ok.set(true)
                                 said.countDown()
@@ -2114,12 +2139,11 @@ class MainActivity : ComponentActivity() {
                             if (session != scanSession || !visible) break  // a new scan or leaving: stop
                         }
                         if (!ok.get()) break
-                        // It no longer waits. The photo stays only with a saved paper, never a medical one.
-                        val medical = (outcome as? OnlineOutcome.Answer)?.fields?.type?.lowercase() == "medical"
-                        waiting.stopWaiting(paper, keep = !medical)
+                        if (refused) continue
+                        waiting.stopWaiting(paper)  // the photo stays only with a saved paper
                         runOnUiThread { waitingCount.intValue = waiting.count() }
-                        if (outcome is OnlineOutcome.Answer &&
-                            !afterWaitingAnswer(paper.nameWithoutExtension, outcome, temp, session)
+                        if (answer != null &&
+                            !afterWaitingAnswer(paper.nameWithoutExtension, answer, temp, session)
                         ) {
                             break  // a question is being asked: the queue goes on after it
                         }
@@ -2139,11 +2163,7 @@ class MainActivity : ComponentActivity() {
      * was asked. Called on the queue thread.
      */
     private fun afterWaitingAnswer(id: String, answer: OnlineOutcome.Answer, sent: File, session: Int): Boolean {
-        val fields = answer.fields
-        val facts = PaperFacts(
-            fields?.type, fields?.issuer, fields?.amount, fields?.deadline, fields?.date,
-            recap = answer.message, steps = answer.steps,
-        )
+        val facts = paperFacts(answer)
         if (!canKeep(facts)) return true
         val old = waiting.record(id)
         if (old != null) {
@@ -2218,6 +2238,16 @@ class MainActivity : ComponentActivity() {
     private fun keepPaper(facts: PaperFacts) {
         paper = facts
         shareReady.value = facts.canShare
+        shownType.value = speaker.cleanLabel(facts.typeLabel)
+    }
+
+    /** What /analyze said, as [PaperFacts]. */
+    private fun paperFacts(answer: OnlineOutcome.Answer): PaperFacts {
+        val fields = answer.fields
+        return PaperFacts(
+            fields?.type, fields?.issuer, fields?.amount, fields?.deadline, fields?.date,
+            recap = answer.message, steps = answer.steps, docType = answer.docType, typeLabel = answer.typeLabel,
+        )
     }
 
     /** The on-device read, as [PaperFacts]. */
@@ -2351,6 +2381,7 @@ class MainActivity : ComponentActivity() {
         detail.value = null
         photoOpen.value = false
         answerText.value = ""
+        shownType.value = null
         afterLeave = null
         keepDecided = false
         offlineAnswer = false

@@ -65,13 +65,21 @@ class PaperFilesTest {
     }
 
     @Test
-    fun a_photo_without_a_saved_paper_or_of_a_medical_one_goes_after_the_reading() {
+    fun a_photo_without_a_saved_paper_goes_after_the_reading() {
         files.storePhoto("paper_1", readLater = true) { it.writeText("photo") }
         files.stopWaiting("paper_1")
-        keep("paper_2", readLater = true)
-        files.stopWaiting("paper_2", keep = false)
-        assertEquals(listOf("paper_2.meta"), names())
-        assertEquals(emptyList<String>(), forgotten)  // the record keeps its reminders
+        assertEquals(emptyList<String>(), names())
+        assertEquals(emptyList<String>(), forgotten)
+    }
+
+    @Test
+    fun a_waiting_paper_that_turns_out_refused_loses_its_photo_record_and_reminders() {
+        keep("paper_1", readLater = true)                                    // saved offline, then read online
+        files.storePhoto("paper_2", readLater = true) { it.writeText("photo") }  // only the photo waited
+        files.delete("paper_1")
+        files.delete("paper_2")
+        assertEquals(emptyList<String>(), names())
+        assertEquals(listOf("paper_1", "paper_2"), forgotten)
     }
 
     @Test

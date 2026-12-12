@@ -22,13 +22,44 @@ class SavedPaper(
     val steps: List<String>,
     val savedAt: Long,
     val reminder: Boolean = false,
+    val typeLabel: String? = null,  // the backend's Derja name of the type
 ) {
     override fun toString() = "SavedPaper"
 
-    fun facts() = PaperFacts(type, issuer, amount, deadline, date = null, recap = recap, steps = steps)
+    fun facts() = PaperFacts(
+        type, issuer, amount, deadline, date = null, recap = recap, steps = steps, typeLabel = typeLabel,
+    )
 
     fun withReminder(reminder: Boolean) =
-        SavedPaper(id, type, issuer, amount, deadline, recap, steps, savedAt, reminder)
+        SavedPaper(id, type, issuer, amount, deadline, recap, steps, savedAt, reminder, typeLabel)
+
+    /** The record as it is stored: the names and values of its JSON. */
+    fun toFields(): Map<String, Any?> = mapOf(
+        "type" to type, "typeLabel" to typeLabel, "issuer" to issuer, "amount" to amount, "deadline" to deadline,
+        "recap" to recap, "steps" to steps, "savedAt" to savedAt, "reminder" to reminder,
+    )
+}
+
+/** Record [id] from its stored values. A record of an earlier version lacks some of them. */
+fun savedPaper(id: String, fields: Map<String, Any?>): SavedPaper {
+    fun text(name: String) = fields[name] as? String
+    fun number(name: String) = (fields[name] as? Number)?.toLong()
+    // The first records held the date in three numbers.
+    val oldDate = number("year")?.takeIf { it > 0 }?.let {
+        "%04d-%02d-%02d".format(java.util.Locale.ROOT, it, number("month") ?: 0, number("day") ?: 0)
+    }
+    return SavedPaper(
+        id = id,
+        type = text("type"),
+        issuer = text("issuer"),
+        amount = text("amount"),
+        deadline = text("deadline") ?: oldDate,
+        recap = text("recap").orEmpty(),
+        steps = (fields["steps"] as? List<*>)?.filterIsInstance<String>().orEmpty(),
+        savedAt = number("savedAt") ?: id.substringAfter('_').toLongOrNull() ?: 0L,
+        reminder = fields["reminder"] as? Boolean ?: true,  // the first records only existed for reminders
+        typeLabel = text("typeLabel"),
+    )
 }
 
 private const val RECAP_CHARS = 300
@@ -41,8 +72,8 @@ fun shortRecap(text: String): String {
     return if (end > 0) head.take(end + 1) else head.substringBeforeLast(' ')
 }
 
-/** True if the answered paper has something worth keeping. Medical papers are never stored. */
-fun canKeep(paper: PaperFacts?): Boolean = paper != null && paper.type?.lowercase() != "medical" &&
+/** True if the answered paper has something worth keeping. Medical and identity papers are never stored. */
+fun canKeep(paper: PaperFacts?): Boolean = paper != null && !paper.refused &&
     (paper.issuer != null || paper.amount != null || paper.deadline != null)
 
 fun newestFirst(papers: List<SavedPaper>): List<SavedPaper> =
@@ -53,6 +84,7 @@ fun PaperSpeaker.record(id: String, paper: PaperFacts, masked: List<String>, sav
     val clean = askRequest("", paper, masked)
     return SavedPaper(
         id, clean.type, clean.issuer, clean.amount, clean.deadline, shortRecap(clean.recap), clean.steps, savedAt,
+        typeLabel = cleanLabel(paper.typeLabel),
     )
 }
 

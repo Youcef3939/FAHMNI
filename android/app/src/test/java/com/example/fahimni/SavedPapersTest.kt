@@ -189,6 +189,59 @@ class SavedPapersTest {
         assertEquals("صورة وصل خلاص، سجّلتها نهار 12 ديسمبر 2026", speaker.photoDescription(receipt))
     }
 
+    private fun typed(label: String? = "فاتورة تيليفون وانترنت", docType: String? = null, type: String = "utility_bill") =
+        PaperFacts(type, "STEG", "30.000 TND", "2026-12-20", null, "نص.", emptyList(), docType, label)
+
+    @Test
+    fun the_list_and_the_photo_use_the_backend_name_of_the_type() {
+        val record = speaker.record("paper_5", typed(), emptyList(), 1)
+        assertEquals("فاتورة تيليفون وانترنت", record.typeLabel)
+        assertTrue(speaker.line(record).startsWith("فاتورة تيليفون وانترنت، الستاغ"))
+        assertTrue(speaker.photoDescription(record).startsWith("صورة فاتورة تيليفون وانترنت، من الستاغ"))
+        assertEquals("فاتورة تيليفون وانترنت", record.withReminder(true).typeLabel)
+        // Without one the app's own wording stays.
+        assertTrue(speaker.line(speaker.record("paper_6", typed(label = null), emptyList(), 1)).startsWith("فاتورة ضو"))
+        assertNull(speaker.cleanLabel("  "))
+    }
+
+    @Test
+    fun a_record_is_stored_with_its_type_name_and_read_back() {
+        val record = speaker.record("paper_5", typed(), emptyList(), 42).withReminder(true)
+        val read = savedPaper("paper_5", record.toFields())
+        assertEquals(record.toFields(), read.toFields())
+        assertEquals("فاتورة تيليفون وانترنت", read.typeLabel)
+    }
+
+    @Test
+    fun records_of_earlier_versions_still_open() {
+        // As stored before the type name: no "typeLabel". JSON gives small numbers back as Int.
+        val before = water.toFields() - "typeLabel" + ("savedAt" to 7)
+        val read = savedPaper("paper_1", before)
+        assertNull(read.typeLabel)
+        assertEquals(7, read.savedAt)
+        assertEquals("فاتورة ماء، الصوناد، 45 دينار و 500 مليم، آخر أجل 20 ديسمبر 2026", speaker.line(read))
+        // The first records: the date in three numbers, no save time, reminders always on.
+        val first = savedPaper("paper_99", mapOf("issuer" to "STEG", "year" to 2026, "month" to 12, "day" to 1))
+        assertEquals("2026-12-01", first.deadline)
+        assertEquals(99, first.savedAt)
+        assertTrue(first.reminder)
+        assertEquals("", first.recap)
+    }
+
+    @Test
+    fun medical_and_identity_papers_are_never_kept_whatever_the_fields_say() {
+        for (refused in listOf("medical", "identity_document")) {
+            assertTrue(isRefused(refused, null))
+            assertFalse(canKeep(typed(docType = refused)))
+            assertFalse(canKeep(typed(docType = refused, type = "other")))
+            assertFalse(canKeep(typed(type = refused)))  // no doc_type from the backend
+        }
+        // doc_type decides, not fields.doc_type.
+        assertTrue(canKeep(typed(docType = "other_bill", type = "medical")))
+        assertFalse(isRefused("unknown", "other"))
+        assertFalse(isRefused(null, null))
+    }
+
     @Test
     fun a_saved_paper_never_prints_its_values() {
         assertEquals("SavedPaper", water.toString())

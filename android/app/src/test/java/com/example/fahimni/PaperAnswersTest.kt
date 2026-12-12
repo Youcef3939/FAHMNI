@@ -173,6 +173,26 @@ class PaperAnswersTest {
     }
 
     @Test
+    fun the_summary_uses_the_backend_name_of_the_type() {
+        val facts = PaperFacts(
+            "utility_bill", "SONEDE", "45.500 TND", "2026-12-20", null, "", emptyList(),
+            docType = "water_bill", typeLabel = "فاتورة الماء متاعك",
+        )
+        assertEquals("النوع: فاتورة الماء متاعك.", speaker.summary(facts).split("\n")[1])
+        val noisy = PaperFacts("other", null, null, null, null, "", emptyList(), typeLabel = "ورقة 123456789")
+        assertEquals("النوع: ورقة.", speaker.summary(noisy).split("\n")[1])
+    }
+
+    @Test
+    fun a_refused_paper_is_named_to_the_backend() {
+        val identity = PaperFacts(
+            null, null, null, null, null, "هاذي ورقة هوية.", emptyList(), docType = "identity_document",
+        )
+        assertEquals("identity_document", speaker.askRequest("شنوة فيها", identity).type)
+        assertEquals("utility_bill", speaker.askRequest("وين", paper()).type)
+    }
+
+    @Test
     fun only_something_about_the_paper_can_be_shared() {
         assertTrue(paper().canShare)
         assertFalse(paper(issuer = null, amount = null, deadline = null).canShare)

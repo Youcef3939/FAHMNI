@@ -108,8 +108,11 @@ class WaitingPapers(private val context: Context) {
     /** A photo that cannot be read: it is deleted. */
     fun deletePhoto(paper: File) = store.deletePhoto(paper.nameWithoutExtension)
 
-    /** [paper] has been read online. [keep] false: its photo is deleted even if the paper is saved. */
-    fun stopWaiting(paper: File, keep: Boolean) = store.stopWaiting(paper.nameWithoutExtension, keep)
+    /** [paper] has been read online. Its photo stays only with a saved paper. */
+    fun stopWaiting(paper: File) = store.stopWaiting(paper.nameWithoutExtension)
+
+    /** [paper] turned out to be medical or identity: its photo, and a record saved offline, are deleted. */
+    fun refuse(paper: File) = store.delete(paper.nameWithoutExtension)
 
     /** "Delete the waiting papers": the saved papers and their photos stay. */
     fun stopWaitingAll() = store.stopWaitingAll()
@@ -127,14 +130,9 @@ class WaitingPapers(private val context: Context) {
         val target = store.record(paper.id)
         return try {
             val json = JSONObject()
-                .put("type", paper.type ?: JSONObject.NULL)
-                .put("issuer", paper.issuer ?: JSONObject.NULL)
-                .put("amount", paper.amount ?: JSONObject.NULL)
-                .put("deadline", paper.deadline ?: JSONObject.NULL)
-                .put("recap", paper.recap)
-                .put("steps", JSONArray(paper.steps))
-                .put("savedAt", paper.savedAt)
-                .put("reminder", paper.reminder)
+            paper.toFields().forEach { (name, value) ->
+                json.put(name, if (value is List<*>) JSONArray(value) else value ?: JSONObject.NULL)
+            }
             target.delete()
             encrypted(target).openFileOutput().use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
             true
@@ -150,23 +148,14 @@ class WaitingPapers(private val context: Context) {
         if (!file.exists()) return null
         return try {
             val json = JSONObject(encrypted(file).openFileInput().use { String(it.readBytes(), Charsets.UTF_8) })
-            fun text(name: String) = if (json.isNull(name)) null else json.getString(name)
-            val steps = json.optJSONArray("steps")
-            SavedPaper(
-                id = id,
-                type = text("type"),
-                issuer = text("issuer"),
-                amount = text("amount"),
-                // A record of an earlier version holds the date in three numbers.
-                deadline = text("deadline") ?: json.optInt("year").takeIf { it > 0 }?.let {
-                    "%04d-%02d-%02d".format(java.util.Locale.ROOT, it, json.getInt("month"), json.getInt("day"))
-                },
-                recap = json.optString("recap"),
-                steps = if (steps == null) emptyList() else (0 until steps.length()).map { steps.getString(it) },
-                savedAt = json.optLong("savedAt", id.substringAfter('_').toLongOrNull() ?: 0L),
-                // Earlier records only existed for the reminders.
-                reminder = json.optBoolean("reminder", true),
-            )
+            val fields = json.keys().asSequence().associateWith { name ->
+                when (val value = json.opt(name)) {
+                    JSONObject.NULL -> null
+                    is JSONArray -> (0 until value.length()).map { value.getString(it) }
+                    else -> value
+                }
+            }
+            savedPaper(id, fields)
         } catch (e: Exception) {  // damaged or unreadable: treated as missing
             Log.w(TAG, "Reading the record failed: ${e.javaClass.simpleName}")
             null

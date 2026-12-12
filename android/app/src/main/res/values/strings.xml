@@ -115,6 +115,10 @@
     <string name="intro_detail">أنت في ورقة من أوراقك. قول ارجع باش ترجع لأوراقك، وإلا ورقة جديدة.</string>
     <string name="intro_photo">أنت في التصويرة. قول ارجع، وإلا اضغط على سكّر.</string>
 
+    <!-- Said after the reading of a waiting paper that turned out medical or identity: it is not kept.
+         PLACEHOLDER Derja, to be checked by a native speaker. -->
+    <string name="waiting_refused_deleted">ورقة كيف هاذي ما نخبّيهاش، فسختها من التليفون.</string>
+
     <!-- Shown on screen while the backend cannot be reached -->
     <string name="offline_banner">بلا إنترنت</string>
 

@@ -50,12 +50,9 @@ class PaperFiles(private val dir: File, private val forget: (id: String) -> Unit
         mark(id).delete()
     }
 
-    /**
-     * The photo of paper [id] no longer waits. It stays only as the photo of a saved paper, and only if
-     * [keep] (false: a medical paper); otherwise it is deleted.
-     */
-    fun stopWaiting(id: String, keep: Boolean = true) {
-        if (keep && record(id).exists()) mark(id).createNewFile() else deletePhoto(id)
+    /** The photo of paper [id] no longer waits. It stays only as the photo of a saved paper. */
+    fun stopWaiting(id: String) {
+        if (record(id).exists()) mark(id).createNewFile() else deletePhoto(id)
     }
 
     /** "Delete the waiting papers": the saved papers stay, with their photos. */

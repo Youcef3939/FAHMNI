@@ -14,19 +14,33 @@ typealias Words = (id: Int, args: List<String>) -> String
 
 /** What the app knows about the answered paper. Memory only; toString() never shows values. */
 class PaperFacts(
-    val type: String?,      // the backend's doc_type, for example "utility_bill"
+    val type: String?,      // the backend's fields.doc_type, the coarse name, for example "utility_bill"
     val issuer: String?,    // "STEG", "SONEDE", "Ooredoo", ... or the name as printed
     val amount: String?,    // "45.500 TND" (backend) or "45,500" (read on the phone)
     val deadline: String?,  // yyyy-MM-dd, or as printed
     val date: String?,      // receipts: the date of the payment
     val recap: String,      // the answer that was spoken
     val steps: List<String>,
+    val docType: String? = null,    // the backend's doc_type; null when read on the phone
+    val typeLabel: String? = null,  // the backend's Derja name of the type
 ) {
     override fun toString() = "PaperFacts"
+
+    /** A medical or identity paper. */
+    val refused get() = isRefused(docType, type)
 
     /** True if there is something to put in a summary. */
     val canShare get() = issuer != null || amount != null || deadline != null || date != null
 }
+
+private val REFUSED_TYPES = setOf("medical", "identity_document")
+
+/**
+ * Medical and identity papers are never saved and their photo is deleted. [docType] decides; the coarse
+ * [type] only when the backend sent no doc_type.
+ */
+fun isRefused(docType: String?, type: String?): Boolean =
+    (docType ?: type)?.trim()?.lowercase()?.replace(' ', '_') in REFUSED_TYPES
 
 /** The questions with a fixed answer. */
 enum class Question { AMOUNT, DEADLINE, WHERE_TO_GO, ISSUER }
@@ -140,7 +154,8 @@ class PaperSpeaker(
             text?.let { NumberFilter.clean(it, masked) }?.take(MAX_ASK_TEXT)?.takeIf { it.isNotEmpty() }
         return AskRequest(
             question = NumberFilter.clean(question, masked).take(MAX_ASK_QUESTION),
-            type = paper.type?.takeIf { it.length <= 40 && it.all { c -> c.isLetter() || c == '_' || c == ' ' } },
+            // A refused paper is named as such, so that the backend never passes a question on it to a model.
+            type = (if (paper.refused) paper.docType ?: paper.type else paper.type)?.takeIf { it.length <= 40 && it.all { c -> c.isLetter() || c == '_' || c == ' ' } },
             issuer = clean(paper.issuer),
             amount = paper.amount?.takeIf { money(it, masked) != null }?.trim(),
             deadline = parseDate(paper.deadline)?.let { iso(it) } ?: clean(paper.deadline),
@@ -187,7 +202,13 @@ class PaperSpeaker(
         company(paper.issuer)?.let { say(it.name) }
             ?: paper.issuer?.let { NumberFilter.clean(it, masked) }?.takeIf { it.isNotEmpty() }
 
+    /** The backend's name of a type, as it may be shown, said and stored; null if there is none. */
+    fun cleanLabel(label: String?): String? =
+        label?.let { NumberFilter.clean(it).take(MAX_LABEL).trim() }?.takeIf { it.isNotEmpty() }
+
+    /** The backend's name of the type; without one (read on the phone, older records) the app's own. */
     internal fun typeLabel(paper: PaperFacts): String {
+        cleanLabel(paper.typeLabel)?.let { return it }
         val type = paper.type?.trim()?.lowercase()?.replace(' ', '_')
         val id = when (type) {
             "utility_bill" -> company(paper.issuer)?.bill ?: R.string.type_bill
@@ -250,6 +271,7 @@ class PaperSpeaker(
         private const val MAX_ASK_QUESTION = 200
         private const val MAX_ASK_TEXT = 600
         private const val MAX_ASK_STEPS = 8
+        private const val MAX_LABEL = 60
         private val AMOUNT = Regex(
             """(\d{1,3}(?:[   ]\d{3})+|\d{1,6})(?:[.,](\d{1,3}))?\s*(tnd|dt|dinars?|eur|euros?|€|usd|\$|دينار)?""",
             RegexOption.IGNORE_CASE,

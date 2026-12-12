@@ -1,3 +1,4 @@
+from datetime import date
 from io import BytesIO
 
 import pytest
@@ -71,6 +72,15 @@ class FakeKnowledge:
             ),
             verified=self.verified,
         )
+
+
+# Every test runs as if today were this date, so fixed deadlines never become overdue by themselves.
+TODAY = date(2026, 12, 12)
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr("app.orchestrator.today_in_tunis", lambda: TODAY)
 
 
 @pytest.fixture

@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -137,6 +138,7 @@ class MainActivity : ComponentActivity() {
     private val ttsExecutor = Executors.newSingleThreadExecutor()  // /tts calls, one after the other
     private val prefs by lazy { getSharedPreferences("fahimni", MODE_PRIVATE) }
     private var pendingUpload: File? = null  // the masked copy waiting for the consent answer (path only)
+    private var consentClipPlaying = false   // until the consent clip ends, volume down is ignored
 
     // The last spoken answer, for Repeat: sentences and their audio. Memory only, never saved.
     private var answerSentences: List<String> = emptyList()
@@ -224,15 +226,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)  // while the app is on screen
         audio = AudioPlayer(this) { speech }
         waiting = WaitingPapers(this)
         network = NetworkMonitor(this)
         waitingCount.intValue = waiting.count()
         // Leftovers of an earlier run (a crash, or the app was killed): delete them.
         ioExecutor.execute {
-            cacheDir.listFiles { f -> f.name.startsWith("paper_") && f.name.endsWith(".jpg") ||
-                f.name.endsWith("_masked.jpg") || f.name.startsWith(VoiceRecorder.FILE_PREFIX) }
-                ?.forEach { it.delete() }
+            cacheDir.listFiles { f -> isLeftoverTempFile(f.name) }?.forEach { it.delete() }
             waiting.purgeOldRecords()
         }
         rememberOpenRequest(intent)
@@ -385,7 +386,7 @@ class MainActivity : ComponentActivity() {
                 confirm = pendingConfirm.value,
                 waitingCount = waitingCount.intValue,
                 answerMode = flow.value != Flow.SCANNING,
-                canShare = flow.value == Flow.DONE && shareReady.value,
+                canShare = SHOW_SHARE && flow.value == Flow.DONE && shareReady.value,
                 onShare = ::requestShare,
                 cameraEpoch = cameraEpoch.intValue,
                 onScanAnother = ::scanAnotherAction,
@@ -401,9 +402,12 @@ class MainActivity : ComponentActivity() {
     /** Repeat: the button, the top half of the answer screen, volume up and the voice command. */
     private fun repeatAction() {
         // Always enabled. announce() stops any sound first, then plays the new one.
+        // An open microphone is closed first: it would record the replay.
         when (flow.value) {
-            Flow.SCANNING -> lastGuidance?.let { announce(it) } ?: vibrate(this)
-            Flow.ANSWER, Flow.DONE -> repeatAnswer()
+            Flow.SCANNING -> lastGuidance?.let { cancelListening(); announce(it) } ?: vibrate(this)
+            Flow.ANSWER -> { cancelListening(); repeatAnswer() }
+            // The cancelled listening would have sent the waiting papers: do it after the replay.
+            Flow.DONE -> { cancelListening(); repeatAnswer { processWaiting() } }
             else -> vibrate(this)  // CAPTURED, MASKING, UPLOADING: nothing to repeat yet
         }
     }
@@ -436,9 +440,11 @@ class MainActivity : ComponentActivity() {
         if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
             return super.onKeyDown(keyCode, event)
         }
+        val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        // While the consent clip is playing, volume down does nothing: no accidental refusal.
+        if (!up && consentClipPlaying) return true
         if (event.repeatCount == 0) {  // a held key counts once
             vibrate(this, Buzz.ONE)
-            val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
             when {
                 pendingConfirm.value != null -> if (up) confirmYes() else confirmNo()
                 up -> repeatAction()
@@ -634,13 +640,15 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FahimniButton(
-                        label = stringResource(R.string.my_papers),
-                        description = stringResource(R.string.my_papers_description),
-                        icon = Icons.AutoMirrored.Filled.List,
-                        onClick = onMyPapers,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (SHOW_MY_PAPERS) {
+                        FahimniButton(
+                            label = stringResource(R.string.my_papers),
+                            description = stringResource(R.string.my_papers_description),
+                            icon = Icons.AutoMirrored.Filled.List,
+                            onClick = onMyPapers,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     FahimniButton(
                         label = stringResource(R.string.repeat),
                         description = stringResource(R.string.repeat_description),
@@ -782,7 +790,8 @@ class MainActivity : ComponentActivity() {
     private fun MessageCard(text: String, waitingCount: Int) {
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.35f).dp
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            // Its own TalkBack element: inside a tap zone, the zone's label would otherwise replace the text.
+            modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -947,17 +956,17 @@ class MainActivity : ComponentActivity() {
     private fun hasConsent() = prefs.getBoolean(KEY_CONSENT, false)
 
     /**
-     * The consent, once, before the first upload. The recording (res/raw/guide_consent) plays first, and
-     * only when it has ended do the yes / no buttons appear. Yes is remembered.
+     * The consent, once, before the first upload. The yes / no buttons appear at once, while the recording
+     * (res/raw/guide_consent) plays. Until it ends, volume down is ignored (the tap zones are not on screen
+     * while a question is waiting). Yes is remembered.
      */
     private fun askConsent(maskedFile: File, session: Int) {
         pendingUpload = maskedFile
-        // The recording guide_consent, through the sound queue. Yes / no appear when it has ended.
+        consentClipPlaying = true
+        pendingConfirm.value = Confirm.CONSENT  // answered by the buttons and volume keys only: no recording
+        // The recording guide_consent, through the sound queue.
         announceQueued(Guide.CONSENT, session) {
-            runOnUiThread {
-                if (session != scanSession) return@runOnUiThread
-                pendingConfirm.value = Confirm.CONSENT  // answered by the buttons and volume keys only: no recording
-            }
+            runOnUiThread { if (session == scanSession) consentClipPlaying = false }
         }
     }
 
@@ -1540,13 +1549,22 @@ class MainActivity : ComponentActivity() {
 
     // ---- Voice answers ------------------------------------------------------------------------------
 
-    /** Cancels any listening (and deletes its recording), and stops the sound queue. */
-    private fun stopVoiceAndAudio() {
+    /**
+     * Cancels any listening (its recording is deleted, nothing is sent). The sound queue is cleared too:
+     * a cancelled recording never frees its place in it.
+     */
+    private fun cancelListening() {
         voiceToken++
         voice.cancel()
         micContinuation = null
-        audio.stop()
         clearSpeechQueue()
+    }
+
+    /** Cancels any listening, and stops every sound. */
+    private fun stopVoiceAndAudio() {
+        consentClipPlaying = false
+        cancelListening()
+        audio.stop()
     }
 
     private fun micGranted() =
@@ -1733,6 +1751,9 @@ class MainActivity : ComponentActivity() {
         const val VOICE = "Voice"
         const val FLOW = "Flow"
         const val MAX_CHUNK_CHARS = 400
+        // Hidden for now: "my papers" is only a placeholder, and the shared summary needs fixing.
+        const val SHOW_MY_PAPERS = false
+        const val SHOW_SHARE = false
         const val KEY_CONSENT = "consent_process"
     }
 }

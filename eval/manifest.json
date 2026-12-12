@@ -117,7 +117,7 @@
   {
     "file": "eval/images/18_sonede_clean.jpg",
     "category": "clean",
-    "expected_outcome": "read_only",
+    "expected_outcome": "answered",
     "issuer": "SONEDE",
     "amount": "32.150",
     "deadline": "2026-12-18"
@@ -125,7 +125,7 @@
   {
     "file": "eval/images/19_steg_receipt_paid.jpg",
     "category": "receipt",
-    "expected_outcome": "read_only",
+    "expected_outcome": "answered",
     "issuer": "STEG",
     "amount": "84.320",
     "deadline": "2026-12-20"

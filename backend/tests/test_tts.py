@@ -542,6 +542,63 @@ async def test_retry_and_fallback_logs_never_contain_the_text(tmp_path, caplog):
     assert logged and all("zzsecretzz" not in r.getMessage() for r in logged)
 
 
+# ---- fallback on timeout ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_slow_primary_is_abandoned_for_the_fallback_without_a_retry(tmp_path, pauses):
+    gemini, eleven = FakeTTS("gemini", delay=5), FakeTTS("elevenlabs")
+    service = make_service(
+        tmp_path, {"gemini": gemini, "elevenlabs": eleven}, tts_provider_timeout_s=0.05
+    )
+    audio, _ = await service.synthesize("hello", gemini)
+    assert audio == b"mp3:hello"
+    assert len(gemini.texts) == 1 and eleven.texts == ["hello"] and pauses == []
+
+
+@pytest.mark.asyncio
+async def test_primary_that_hangs_on_its_retry_still_falls_back(tmp_path):
+    class BusyThenHung(FakeTTS):
+        async def synthesize(self, text):
+            self.texts.append(text)
+            if len(self.texts) == 1:
+                raise busy()
+            await asyncio.sleep(5)
+
+    gemini, eleven = BusyThenHung("gemini"), FakeTTS("elevenlabs")
+    service = make_service(
+        tmp_path, {"gemini": gemini, "elevenlabs": eleven}, tts_provider_timeout_s=0.05
+    )
+    audio, _ = await service.synthesize("hello", gemini)
+    assert audio == b"mp3:hello" and len(gemini.texts) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_last_provider_is_not_cut_by_the_provider_limit(tmp_path):
+    gemini, eleven = FakeTTS("gemini", delay=5), FakeTTS("elevenlabs", delay=0.2)
+    service = make_service(
+        tmp_path, {"gemini": gemini, "elevenlabs": eleven}, tts_provider_timeout_s=0.05
+    )
+    audio, _ = await service.synthesize("hello", gemini)
+    assert audio == b"mp3:hello"
+
+
+def test_endpoint_answers_from_the_fallback_when_the_primary_is_slow(tmp_path, caplog):
+    providers = {"gemini": FakeTTS("gemini", delay=5), "elevenlabs": FakeTTS("elevenlabs")}
+    with make_client(
+        tmp_path, providers, tts_provider="gemini", tts_timeout_s=2, tts_provider_timeout_s=0.05
+    ) as client:
+        response = post_tts(client, {"text": "zzsecretzz"})
+    assert response.status_code == 200 and response.content == b"mp3:zzsecretzz"
+    assert "reason=timeout" in caplog.text and "zzsecretzz" not in caplog.text
+
+
+def test_default_provider_limit_leaves_the_fallback_time():
+    assert Settings().tts_provider_timeout_s <= Settings().tts_timeout_s / 2
+    with pytest.raises(ValueError, match="timeout"):
+        Settings(tts_provider_timeout_s=0)
+
+
 def test_unknown_fallback_name_is_rejected():
     with pytest.raises(ValueError, match="TTS_FALLBACK"):
         Settings(tts_fallback=("nope",))

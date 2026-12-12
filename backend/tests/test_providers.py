@@ -1,11 +1,17 @@
+import asyncio
 import json
+import time
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.main import create_app
 from app.models import DocumentFields, Explanation
-from app.providers import GeminiProvider, GroqWhisperProvider
+from app.providers import GeminiProvider, GroqWhisperProvider, ProviderError
+
+from .conftest import APP_KEY, AUTH, make_png
 
 
 @pytest.mark.asyncio
@@ -195,3 +201,76 @@ async def test_prompts_state_the_issuer_rule():
     for issuer in ("STEG", "SONEDE", "ONAS", "Topnet", "Tunisie Telecom", "Ooredoo",
                    "Orange", "CNAM", "CNSS", "La Poste"):
         assert issuer in classify_prompt
+
+
+# ---- one retry on 429 / 503 -------------------------------------------------------
+
+
+@pytest.fixture
+def gemini_pauses(monkeypatch):
+    recorded: list[float] = []
+
+    async def fake_pause(seconds):
+        recorded.append(seconds)
+
+    monkeypatch.setattr("app.providers._pause", fake_pause)
+    return recorded
+
+
+def _gemini_replying(*statuses):
+    """A GeminiProvider whose calls get these statuses in turn (200 carries a text answer)."""
+    calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        status = statuses[min(len(calls), len(statuses)) - 1]
+        if status != 200:
+            return httpx.Response(status, json={"error": "upstream detail"})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GeminiProvider(Settings(gemini_api_key="g-key"), client), calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_gemini_retries_once_on_busy_and_succeeds(gemini_pauses, status):
+    provider, calls = _gemini_replying(status, 200)
+    assert await provider.read(b"image", "image/jpeg") == "ok"
+    assert len(calls) == 2 and gemini_pauses == [1.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "reason"), [(429, "provider_busy"), (503, "provider_unavailable")])
+async def test_gemini_gives_up_after_one_retry(gemini_pauses, status, reason):
+    provider, calls = _gemini_replying(status)
+    with pytest.raises(ProviderError) as caught:
+        await provider.read(b"image", "image/jpeg")
+    assert caught.value.reason == reason and len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 403, 500])
+async def test_gemini_does_not_retry_other_statuses(gemini_pauses, status):
+    provider, calls = _gemini_replying(status)
+    with pytest.raises(ProviderError):
+        await provider.read(b"image", "image/jpeg")
+    assert len(calls) == 1 and gemini_pauses == []
+
+
+def test_the_retry_stays_inside_the_analyze_deadline(monkeypatch):
+    async def long_pause(seconds):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr("app.providers._pause", long_pause)
+    provider, calls = _gemini_replying(503, 200)
+    app = create_app(Settings(app_key=APP_KEY, analyze_timeout_s=0.3), vision=provider)
+    started = time.monotonic()
+    with TestClient(app) as client:
+        response = client.post(
+            "/analyze",
+            content=make_png(),
+            headers={**AUTH, "Content-Type": "image/png", "X-Consent-To-Process": "true"},
+        )
+    assert response.status_code == 504 and len(calls) == 1
+    assert time.monotonic() - started < 5

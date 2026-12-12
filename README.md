@@ -173,7 +173,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 | `GEMINI_API_KEY` | Google Gemini API key for document reading and explanation. |
 | `GROQ_API_KEY` | Groq API key for voice command transcription (`/intent` via Whisper). |
 | `TTS_PROVIDER` | Primary TTS provider: `elevenlabs` (default), `azure`, or `gemini`. |
-| `TTS_FALLBACK` | Comma-separated fallback TTS providers (default: `elevenlabs`), tried in order after one retry. |
+| `TTS_FALLBACK` | Comma-separated fallback TTS providers (default: `elevenlabs`), tried in order after one retry, or when a provider takes longer than 5 s. |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` | ElevenLabs TTS configuration. |
 | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Microsoft Azure Speech configuration. |
 | `GEMINI_TTS_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_TTS_STYLE` | Google Gemini TTS configuration. |
@@ -215,14 +215,14 @@ All responses include `Cache-Control: no-store`.
 
 | `outcome` | Meaning | `fields` |
 |---|---|---|
-| `answered` | Supported paper: a STEG bill (spoken facts, extra explanation, checklist, official source) or a payment receipt (`doc_type`: `payment_receipt`, says it is already paid and to keep it; `fields.date` holds the printed date and `deadline` is `null`). | Filled |
-| `read_only` | Paper was read and validated, but official steps are only available for STEG. The message still states type, issuer, amount, and deadline. | Filled |
+| `answered` | Supported paper: a STEG, SONEDE, Topnet, Tunisie Telecom or Ooredoo bill (spoken facts, fixed Derja payment steps, source) or a payment receipt (`doc_type`: `payment_receipt`, says it is already paid and to keep it; `fields.date` holds the printed date and `deadline` is `null`). | Filled |
+| `read_only` | Paper was read and validated, but there are no verified steps for it, or its deadline is before today (Africa/Tunis): the message then says so and to contact the issuer. The message still states type, issuer, amount, and deadline. | Filled |
 | `retake` | Photo is not trustworthy enough. `reason` is one of: `too_dark`, `blurry`, `cut_off`, `numbers_not_clear`, `not_a_paper`. (`cut_off` means printed text lines are truncated at the edge or issuer/amount/date is missing; blank paper past the frame or nearby papers are not a reason.) | `null` |
 
 **Validation guarantees:**
 - Amounts and deadlines are only accepted if they literally appear in the OCR text (with digits and separators normalized).
 - The first sentence of `message` (type, issuer, amount, deadline) is constructed in code from validated fields.
-- The model only writes the extra explanation, and any model output containing a URL, email address, or phone number is discarded.
+- The bundled procedures use fixed Derja, so the model writes none of the spoken message. For a verified procedure without fixed wording, the model writes an extra explanation, and any output containing a URL, email address, or phone number is discarded.
 
 > The bundled STEG utility-bill procedure is based on the official payment instructions linked in the JSON record and was reviewed on 2026-12-11. Recheck the page before using it with real users.
 
@@ -234,17 +234,17 @@ All responses include `Cache-Control: no-store`.
 
 The Android app must display its consent prompt before the first scan and only then send `X-Consent-To-Process: true`:
 
-> To read your paper, your masked photo is sent to **Google Gemini**. The sentence read aloud to you is sent to the speech provider configured on the server (**ElevenLabs**, **Microsoft Azure**, or **Google Gemini**; a configured fallback may also receive the sentence). The Android app does not upload voice recordings. The backend does not save the photo; offline papers can be saved encrypted on your device if you choose.
+> To read your paper, your masked photo is sent to **Google Gemini**. The sentence read aloud to you is sent to the speech provider configured on the server (**ElevenLabs**, **Microsoft Azure**, or **Google Gemini**; a configured fallback may also receive the sentence). If you answer or give commands by voice, the short recording is sent to **Groq** to be transcribed, only after you agree. The backend does not save the photo or the recording; offline papers can be saved encrypted on your device if you choose.
 
-If a client later uses `/intent`, it must disclose that voice recordings are sent to Groq Whisper.
+After consent, the Android app records short voice answers and commands and sends them to `/intent`, which forwards them to Groq Whisper for transcription. Without consent, nothing is recorded or sent. Any other client of `/intent` must disclose the same.
 
 ### Privacy & Operational Limits
 
 - **Metadata stripping:** Photos are decoded and re-encoded as a fresh JPEG before any provider sees them, removing EXIF/GPS metadata. Undecodable files are rejected with `400`.
-- **In-memory processing:** Image and audio bodies are streamed into bounded memory buffers and never written to disk. Logs record step names, status, latency, request IDs, provider names, and character counts only—never document or speech text.
-- **TTS cache:** `/tts` caches audio on disk (`backend/.tts_cache`, git-ignored, max 500 files) under a hash of provider, voice, model, and text. Treat this folder as personal data.
+- **In-memory processing:** Uploaded photos and voice recordings are streamed into bounded memory buffers and are not written to the server's disk. The speech the server generates is (see **TTS cache**). Logs record step names, status, latency, request IDs, provider names, and character counts only—never document or speech text.
+- **TTS cache:** `/tts` stores the generated speech locally on the server's disk (`backend/.tts_cache` or `TTS_CACHE_DIR`, git-ignored). The audio says what was read from the paper (issuer, amount, date). File names are a hash of provider, voice, model, and text. Files have no expiry: the oldest are removed only beyond 500, or delete the folder. Treat it as personal data.
 - **Session store:** Saved papers use an in-memory, cookie-session-isolated demo store (max 100 papers/session, 1-hour TTL, 500 sessions). Cleared on restart; stores no images or raw OCR.
-- **Rate limits & timeouts:** 30 requests/minute per IP, 3 concurrent `/analyze` requests (`429`), 25 s deadline for `/analyze`, and 10 s for `/tts` (`504`). Behind a reverse proxy, forward the real client IP (e.g. `uvicorn --proxy-headers`) so clients do not share a single rate-limit bucket.
+- **Rate limits & timeouts:** 30 requests/minute per IP, 3 concurrent `/analyze` requests (`429`), 25 s deadline for `/analyze` (a Gemini call answered `429`/`503` is retried once inside it), and 10 s for `/tts` (`504`; a provider with a fallback after it is given 5 s). Behind a reverse proxy, forward the real client IP (e.g. `uvicorn --proxy-headers`) so clients do not share a single rate-limit bucket.
 - **Prototype notice:** Use sample documents with free-tier AI services, and do not expose this prototype without TLS.
 
 ---

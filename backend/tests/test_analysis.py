@@ -1,3 +1,5 @@
+from datetime import date, datetime, timezone
+
 import pytest
 
 from app.config import Settings
@@ -5,12 +7,14 @@ from app.derja import (
     GENERIC_BILL_STEPS,
     ISSUER_NAMES,
     MEDICAL_MESSAGE,
+    OVERDUE_NOTICE,
     UNSUPPORTED_MESSAGE,
 )
 from app.issuers import resolve_issuer
 from app.knowledge import ProcedureKnowledgeBase
 from app.models import DocumentFields, Explanation
-from app.orchestrator import AnalysisOrchestrator
+from app.orchestrator import AnalysisOrchestrator, is_overdue, today_in_tunis
+from app.pronunciation import PronunciationOverrides
 from app.providers import ProviderError
 
 from .conftest import FakeKnowledge
@@ -704,8 +708,6 @@ def test_sonede_entry_has_the_fixed_derja_fields():
     entry = sonede_entry()
     assert entry["bill_label_derja"] == "فاتورة ماء"
     assert entry["spoken_derja"] == SONEDE_SPOKEN
-    steg = ProcedureKnowledgeBase().find("utility_bill", "STEG")
-    assert steg.spoken_derja is None and steg.bill_label_derja is None  # STEG is unchanged
 
 
 @pytest.mark.asyncio
@@ -728,12 +730,98 @@ async def test_sonede_answer_is_fixed_text_only(settings, fake_vision, fake_spee
     assert len(first.message) <= Settings().tts_max_chars <= 400
 
 
+# PLACEHOLDER WORDING: the STEG Derja below must be checked by a native Derja speaker.
+STEG_SPOKEN = (
+    "تنجم تخلّص في شبابيك الستاغ، بالشيك ولا بالفلوس الحاضرة. وإذا كنت مشترك في الاقتطاع المباشر، "
+    "الستاغ تقول إلي الفاتورة تتقصّ بعد عشرة أيام من وقت ما توصلك، كان ما فمّاش اعتراض."
+)
+
+
 @pytest.mark.asyncio
-async def test_steg_keeps_the_model_explanation(settings, fake_vision, fake_speech):
+async def test_steg_answer_is_fixed_text_only(settings, fake_vision, fake_speech):
     orchestrator = AnalysisOrchestrator(settings, fake_vision, fake_speech, ProcedureKnowledgeBase())
     result = await run(orchestrator)
-    assert result.message.startswith("هاذي فاتورة من الستاغ.")
-    assert fake_vision.explain_calls == 1
+
+    key_sentence = "هاذي فاتورة ضو من الستاغ. المبلغ 42 دينار و 500 مليم. آخر أجل 20 ديسمبر 2026."
+    assert result.outcome == "answered" and result.checklist == []
+    assert result.message == f"{key_sentence} {STEG_SPOKEN}"
+    assert [s.url for s in result.sources] == [
+        "https://www.steg.com.tn/fr/page/comment-payer-votre-facture"
+    ]
+    assert fake_vision.explain_calls == 0  # no model-written Derja
+    # Short enough for /tts even after the vowel marks are added.
+    assert len(PronunciationOverrides().apply(result.message)) <= Settings().tts_max_chars
+
+
+def test_steg_fixed_text_names_no_fee_penalty_or_number():
+    assert not any(ch.isdigit() for ch in STEG_SPOKEN)
+    for banned in ("خصم", "تخفيض", "غرامة", "خطية", "معلوم", "عمولة", "مصاريف", "قطع", "نمرو", "نومرو"):
+        assert banned not in STEG_SPOKEN
+
+
+# ---- overdue deadlines --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("deadline", "overdue"),
+    [("2026-12-11", True), ("2025-01-31", True), ("2026-12-12", False), ("2026-12-13", False),
+     ("fin du mois", False), (None, False)],
+)
+def test_overdue_means_before_today(deadline, overdue):
+    assert is_overdue(deadline) is overdue  # today is pinned to 2026-12-12 in conftest
+
+
+def test_today_is_the_date_in_tunis_not_in_utc():
+    late_utc = datetime(2026, 12, 12, 23, 30, tzinfo=timezone.utc)
+    assert today_in_tunis(lambda: late_utc) == date(2026, 12, 13)
+    assert today_in_tunis(lambda: late_utc.replace(hour=22)) == date(2026, 12, 12)
+
+
+def with_deadline(fake_vision, **update):
+    """The fake paper carries another deadline, both in the fields and in the OCR text."""
+    original = fake_vision.classify
+
+    async def classify(text):
+        return (await original(text)).model_copy(update={"deadline": "2026-12-01", **update})
+
+    fake_vision.classify = classify
+    fake_vision.ocr_text = "STEG facture. Montant 42,500 DT. Date limite: 01/12/2026."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issuer", "doc_type", "start"),
+    [
+        ("STEG", "utility_bill", "هاذي فاتورة ضو من الستاغ."),
+        ("SONEDE", "utility_bill", "هاذي فاتورة ماء من الصوناد."),
+        ("Orange", "utility_bill", "هاذي فاتورة من Orange."),
+        (None, "court_document", "هاذي ورقة محكمة."),
+    ],
+)
+async def test_overdue_paper_says_it_passed_and_to_contact_the_issuer(
+    settings, fake_vision, fake_speech, issuer, doc_type, start
+):
+    orchestrator = AnalysisOrchestrator(settings, fake_vision, fake_speech, ProcedureKnowledgeBase())
+    with_deadline(fake_vision, issuer=issuer, doc_type=doc_type)
+    result = await run(orchestrator)
+
+    assert result.message == (
+        f"{start} المبلغ 42 دينار و 500 مليم. آخر أجل 1 ديسمبر 2026. {OVERDUE_NOTICE}"
+    )
+    assert result.outcome == "read_only" and result.retake is False
+    assert result.checklist == [] and result.sources == []
+    assert GENERIC_BILL_STEPS not in result.message  # never "pay before the deadline"
+    assert fake_vision.explain_calls == 0
+    assert len(PronunciationOverrides().apply(result.message)) <= Settings().tts_max_chars
+
+
+@pytest.mark.asyncio
+async def test_an_old_receipt_is_not_overdue(orchestrator, fake_vision):
+    with_deadline(fake_vision, doc_type="payment_receipt", deadline=None, date="2026-12-01")
+    result = await run(orchestrator)
+    assert result.outcome == "answered" and OVERDUE_NOTICE not in result.message
+
+
 
 
 # ---- Topnet, Tunisie Telecom and Ooredoo: channel-only entries ----------------------

@@ -9,6 +9,9 @@
       "STEG customer counters accept bill payments by cheque or cash.",
       "If the customer has enrolled in direct debit, STEG says the bill is deducted ten days after it is received if no dispute is made."
     ],
+    "_placeholder": "PLACEHOLDER: bill_label_derja and spoken_derja must be checked by a native Derja speaker before release.",
+    "bill_label_derja": "فاتورة ضو",
+    "spoken_derja": "تنجم تخلّص في شبابيك الستاغ، بالشيك ولا بالفلوس الحاضرة. وإذا كنت مشترك في الاقتطاع المباشر، الستاغ تقول إلي الفاتورة تتقصّ بعد عشرة أيام من وقت ما توصلك، كان ما فمّاش اعتراض.",
     "source": {
       "title": "Comment payer votre facture ? — STEG",
       "url": "https://www.steg.com.tn/fr/page/comment-payer-votre-facture",

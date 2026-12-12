@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -12,6 +13,15 @@ from .models import DocumentFields, Explanation
 
 
 logger = logging.getLogger("fahimni.providers")
+
+# Gemini statuses that usually clear within a second: the call is repeated once. The /analyze
+# deadline covers both attempts and the pause, so a retry never makes a request take longer than it.
+GEMINI_RETRY_STATUSES = frozenset({429, 503})
+GEMINI_RETRY_DELAY_S = 1.0
+
+
+async def _pause(seconds: float) -> None:
+    await asyncio.sleep(seconds)
 
 
 class ProviderError(RuntimeError):
@@ -125,16 +135,13 @@ class GeminiProvider:
         if schema is not None:
             generation_config["responseMimeType"] = "application/json"
             generation_config["responseSchema"] = schema
+        body = {"contents": [{"parts": parts}], "generationConfig": generation_config}
         try:
-            response = await self.client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{self.settings.gemini_model}:generateContent",
-                headers={"x-goog-api-key": self.settings.gemini_api_key},
-                json={
-                    "contents": [{"parts": parts}],
-                    "generationConfig": generation_config,
-                },
-            )
+            response = await self._post(body)
+            if response.status_code in GEMINI_RETRY_STATUSES:
+                logger.warning("Gemini status=%s, retrying once", response.status_code)
+                await _pause(GEMINI_RETRY_DELAY_S)
+                response = await self._post(body)
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPStatusError as exc:
@@ -148,6 +155,14 @@ class GeminiProvider:
             # No candidates, a safety block, or an empty answer.
             raise ProviderError("Gemini returned no content", "no_content")
         return text
+
+    async def _post(self, body: dict) -> httpx.Response:
+        return await self.client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.settings.gemini_model}:generateContent",
+            headers={"x-goog-api-key": self.settings.gemini_api_key},
+            json=body,
+        )
 
     async def read(self, image: bytes, content_type: str) -> str:
         encoded = base64.b64encode(image).decode("ascii")

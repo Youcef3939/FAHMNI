@@ -1,5 +1,5 @@
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from uuid import uuid4
 
@@ -7,6 +7,7 @@ from .config import Settings
 from .derja import (
     MEDICAL_MESSAGE,
     GENERIC_BILL_STEPS,
+    OVERDUE_NOTICE,
     RETAKE_MESSAGES,
     UNSUPPORTED_MESSAGE,
     build_key_sentence,
@@ -37,10 +38,23 @@ from .providers import ProviderError, TranscriptionProvider, VisionProvider
 TOOL_NAMES = ("capture", "read", "classify", "verify", "explain", "save_find")
 MAX_LABEL_CHARS = 80
 MAX_CHECKLIST_ITEMS = 6
+# Africa/Tunis is UTC+1 all year (no daylight saving since 2009). A fixed offset needs no time zone
+# database, which Windows does not ship.
+TUNIS = timezone(timedelta(hours=1), "Africa/Tunis")
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def today_in_tunis(clock: Callable[[], datetime] = _utcnow) -> date:
+    return clock().astimezone(TUNIS).date()
+
+
+def is_overdue(deadline: str | None) -> bool:
+    """True if the deadline is a readable date before today; the deadline day itself is not."""
+    iso = parse_date(deadline or "")
+    return iso is not None and date.fromisoformat(iso) < today_in_tunis()
 
 
 class InMemoryArchive:
@@ -200,7 +214,12 @@ class AnalysisOrchestrator:
             message, checklist, sources, outcome = key_sentence, [], [], "answered"
         else:
             procedure = await run_tool("verify", lambda: self._verify(validated))
-            if procedure is not None and procedure.verified and procedure.spoken_derja:
+            if is_overdue(validated.deadline):
+                # Fixed text only: never tell someone to pay before a date that has passed.
+                label = procedure.bill_label_derja if procedure and procedure.verified else None
+                message = f"{build_key_sentence(validated, label)} {OVERDUE_NOTICE}"
+                checklist, sources, outcome = [], [], "read_only"
+            elif procedure is not None and procedure.verified and procedure.spoken_derja:
                 # Fixed text only: the key sentence (with the entry's bill label), then spoken_derja
                 # exactly as written. No model call, so nothing is added or rephrased.
                 key_sentence = build_key_sentence(validated, procedure.bill_label_derja)

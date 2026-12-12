@@ -43,7 +43,7 @@ ISSUER_NAMES = {
     "Ooredoo": "أوريدو",
 }
 # PLACEHOLDER WORDING FOR A NATIVE SPEAKER: bill_label_derja and spoken_derja in
-# data/procedures.json (the SONEDE, Topnet, Tunisie Telecom and Ooredoo entries) are fixed Derja that a native Derja speaker must review before
+# data/procedures.json (the STEG, SONEDE, Topnet, Tunisie Telecom and Ooredoo entries) are fixed Derja that a native Derja speaker must review before
 # release. They are spoken exactly as written: the model never writes or rephrases them.
 # Spoken after the key facts of any bill that has no verified procedure of its own. Generic
 # on purpose: no payment place, fee, penalty or phone number is ever named.
@@ -51,6 +51,9 @@ GENERIC_BILL_STEPS = (
     "ادفع قبل آخر أجل. خلّي الوصل عندك. "
     "كان ما تنجمش تخلّص، اتصل بالجهة اللي باعثة الفاتورة على النومرو المكتوب في الفاتورة."
 )
+# PLACEHOLDER WORDING: must be checked by a native Derja speaker. Spoken instead of any payment
+# step when the printed deadline is before today. No phone number, fee or penalty is named.
+OVERDUE_NOTICE = "الأجل هذا فات. اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل."
 RECEIPT_NOTICE = "الخلاص تمّ من قبل. خلّي الوصل عندك."
 
 

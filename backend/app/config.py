@@ -39,6 +39,8 @@ class Settings:
     min_field_confidence: float = 0.75
     analyze_timeout_s: float = 25.0
     tts_timeout_s: float = 10.0
+    # A provider with a fallback after it gets this long, so the fallback still has time to answer.
+    tts_provider_timeout_s: float = 5.0
     rate_limit_per_minute: int = 30
     max_concurrent_analyze: int = 3
     archive_max_papers_per_session: int = 100
@@ -57,6 +59,8 @@ class Settings:
             raise ValueError(f"TTS_FALLBACK must list only {', '.join(TTS_PROVIDERS)}")
         if self.tts_max_chars <= 0 or self.max_concurrent_analyze <= 0:
             raise ValueError("TTS_MAX_CHARS and MAX_CONCURRENT_ANALYZE must be positive")
+        if self.tts_provider_timeout_s <= 0:
+            raise ValueError("The TTS provider timeout must be positive")
 
     @classmethod
     def from_env(cls) -> "Settings":

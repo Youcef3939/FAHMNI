@@ -2700,7 +2700,11 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (token != voiceToken || session != scanSession) return@runOnUiThread
                 if (reply == null) {
-                    notUnderstood(session, turns.miss())
+                    val next = turns.miss()
+                    sayVoiceFailed(session) {
+                        if (next != null) listenCommand(session, next)
+                        else if (session == scanSession && flow.value == Flow.DONE) processWaiting()
+                    }
                 } else {
                     say(reply.answer, session, remember = true) {
                         // An answer that is not from the paper counts as a miss: noise cannot loop for ever.
@@ -2731,13 +2735,22 @@ class MainActivity : ComponentActivity() {
                         if (file == null) {
                             if (alive()) onResult(null)
                         } else {
-                            sendRecording(file) { heard -> if (alive()) onResult(heard) }
+                            sendRecording(file) { heard ->
+                                if (!alive()) return@sendRecording
+                                if (heard == null) sayVoiceFailed(session)  // never silent
+                                onResult(heard)
+                            }
                         }
                     }
                 }
             }
             if (prompt == null) beepAndRecord() else announce(prompt) { runOnUiThread { beepAndRecord() } }
         }
+    }
+
+    /** The service did not answer a recording or a question: said by the phone itself, buttons still work. */
+    private fun sayVoiceFailed(session: Int, then: () -> Unit = {}) {
+        announceTextQueued(getString(R.string.voice_failed), AvatarState.STOP, session) { runOnUiThread(then) }
     }
 
     /** POST /intent, then delete the recording whatever happened. [onResult] runs on the UI thread. */

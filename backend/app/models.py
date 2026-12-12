@@ -19,6 +19,9 @@ class DocumentFields(BaseModel):
     # The date printed on a paper that is already settled (a payment receipt); null otherwise.
     date: str | None = None
     action: str | None = None
+    # Lines of the paper the model quotes about paying or being late. Never serialized: only
+    # paper_actions.py reads them, and only what it finds on the paper is used.
+    stated_actions: list[str] = Field(default_factory=list, exclude=True)
     confidence: float = Field(ge=0, le=1)
     readable: bool
     # Internal hint from the model about why a photo is poor; never serialized.
@@ -35,6 +38,13 @@ class DocumentFields(BaseModel):
         if isinstance(value, str) and value.strip().casefold() in _NULL_WORDS:
             return None
         return value
+
+    @field_validator("stated_actions", mode="before")
+    @classmethod
+    def _short_quotes(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return []
+        return [item[:200] for item in value if isinstance(item, str)][:8]
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -86,6 +96,8 @@ class AnalyzeResponse(BaseModel):
     # The verified steps of the matched procedure (empty when none), for POST /ask.
     steps: list[str] = Field(default_factory=list)
     sources: list[ProcedureSource] = Field(default_factory=list)
+    # True when steps holds what the paper itself says (paper_actions.py): not a procedure.
+    steps_from_paper: bool = False
     confidence: float
 
 

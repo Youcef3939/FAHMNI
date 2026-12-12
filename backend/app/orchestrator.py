@@ -29,7 +29,15 @@ from .normalize import (
     parse_date,
 )
 from .observability import measure_step
-from .paper_types import LETTER_NOTICE, UNKNOWN, PaperType, paper_type, resolve_type
+from .paper_actions import paper_sentence
+from .paper_types import (
+    CONTRACT_NOTICE,
+    LETTER_NOTICE,
+    UNKNOWN,
+    PaperType,
+    paper_type,
+    resolve_type,
+)
 from .providers import ProviderError, TranscriptionProvider, VisionProvider
 
 
@@ -216,9 +224,16 @@ class AnalysisOrchestrator:
         steps: list[str] = []
         sources: list[ProcedureSource] = []
         outcome = "read_only"
+        stated: str | None = None
         if kind is UNKNOWN:
-            # Only what was read and the advice to contact the sender: no steps are invented.
-            closing = OVERDUE_NOTICE if is_overdue(validated.deadline) else kind.guidance
+            # Only what was read, then what the paper itself says or the advice to contact the
+            # sender: no steps are invented.
+            overdue = is_overdue(validated.deadline)
+            if not overdue and fields.confidence >= self.settings.min_field_confidence:
+                stated = await run_tool(
+                    "verify", lambda: self._stated(validated.issuer, fields, text)
+                )
+            closing = OVERDUE_NOTICE if overdue else stated or kind.guidance
             message = f"{build_unknown_sentence(validated)} {closing}"
         elif is_receipt(validated.doc_type):
             # Already paid: nothing to do, so no procedure lookup and no model-written extra.
@@ -228,12 +243,22 @@ class AnalysisOrchestrator:
         else:
             complete = all(getattr(validated, name) for name in kind.required)
             procedure = None
-            if kind.mode == "full":
-                procedure = await run_tool("verify", lambda: self._verify(validated))
+            overdue = is_overdue(validated.deadline)
+
+            async def verify():
+                found = await self._verify(validated) if kind.mode == "full" else None
+                # What the paper says, only where no sourced procedure exists for the sender.
+                # A contract keeps its own advice: sign nothing before someone has read it.
+                says = None
+                if found is None and complete and not overdue and kind.guidance != CONTRACT_NOTICE:
+                    says = await self._stated(validated.issuer, fields, text)
+                return found, says
+
+            procedure, stated = await run_tool("verify", verify)
             verified = procedure is not None and procedure.verified
             label = (procedure.bill_label_derja if verified else None) or kind.label_derja
             key_sentence = build_key_sentence(validated, label)
-            if is_overdue(validated.deadline):
+            if overdue:
                 # Fixed text only: never tell someone to pay before a date that has passed.
                 message = f"{key_sentence} {OVERDUE_NOTICE}"
             elif verified and complete and procedure.spoken_derja:
@@ -242,10 +267,15 @@ class AnalysisOrchestrator:
                 message = f"{key_sentence} {procedure.spoken_derja}"
                 sources, outcome = [procedure.source], "answered"
                 steps = procedure.steps
+            elif stated:
+                message = f"{key_sentence} {stated}"
             else:
                 # No fixed text for this paper: the facts and the table's sentence. A bill
                 # without both an amount and a date is never told to pay.
                 message = f"{key_sentence} {kind.guidance if complete else LETTER_NOTICE}"
+
+        if stated:
+            steps = [stated]
 
         paper: SavedPaper | None = None
         if consent_to_save:
@@ -272,6 +302,7 @@ class AnalysisOrchestrator:
             fields=validated,
             steps=steps,
             sources=sources,
+            steps_from_paper=stated is not None,
             confidence=validated.confidence,
         )
 
@@ -355,6 +386,7 @@ class AnalysisOrchestrator:
                     "deadline": deadline,
                     "date": date,
                     "action": None if tolerant else _clean_label(fields.action, limit=200),
+                    "stated_actions": [],  # the quotes are not kept with the paper
                 }
             ),
             kind,
@@ -363,6 +395,14 @@ class AnalysisOrchestrator:
 
     async def _verify(self, fields: DocumentFields) -> ProcedureMatch | None:
         return self.knowledge.find(fields.doc_type, fields.issuer)
+
+    async def _stated(
+        self, issuer: str | None, fields: DocumentFields, text: str
+    ) -> str | None:
+        """ "The paper says ...", or None: also for a sender that has a sourced procedure."""
+        if self.knowledge.find("utility_bill", issuer) is not None:
+            return None
+        return paper_sentence(fields.stated_actions, text)
 
     async def _save(
         self,

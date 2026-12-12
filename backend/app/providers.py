@@ -69,6 +69,7 @@ CLASSIFY_SCHEMA = {
         "deadline": _NULLABLE_STRING,
         "date": _NULLABLE_STRING,
         "action": _NULLABLE_STRING,
+        "stated_actions": {"type": "ARRAY", "items": {"type": "STRING"}},
         "confidence": {"type": "NUMBER"},
         "readable": {"type": "BOOLEAN"},
         "quality_issue": {
@@ -79,7 +80,7 @@ CLASSIFY_SCHEMA = {
     "required": ["doc_type", "confidence", "readable"],
     "propertyOrdering": [
         "doc_type", "issuer", "amount", "deadline", "date", "action",
-        "confidence", "readable", "quality_issue",
+        "stated_actions", "confidence", "readable", "quality_issue",
     ],
 }
 ASK_SCHEMA = {
@@ -211,6 +212,10 @@ class GeminiProvider:
                         "- date: only for a payment_receipt, the date printed on it, "
                         "copied exactly as printed; null for any other type.\n"
                         "- action: what the reader must do, or null.\n"
+                        "- stated_actions: every line of the paper that says how or where "
+                        "to pay, by when, or what happens if it is paid late. Copy each one "
+                        "exactly, word for word as printed, never reworded or translated; "
+                        "[] if there is none, and for 'medical' and 'identity_document'.\n"
                         "- confidence: 0 to 1, how sure you are of the fields.\n"
                         "- readable: false only if the printed text itself is too poor "
                         "to trust. Blank paper, margins or other papers in the photo "

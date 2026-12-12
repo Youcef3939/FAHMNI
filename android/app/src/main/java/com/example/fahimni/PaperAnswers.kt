@@ -177,10 +177,15 @@ class PaperSpeaker(
         return ReminderTimes.isOverdue(d.year, d.month, d.day, now(), zone)
     }
 
-    /** A passed deadline: contact the company. Otherwise its verified payment places, or "not found". */
+    /**
+     * A passed deadline: contact the company. Otherwise its sourced payment places; without any, what the
+     * paper itself says (the backend's sentence, kept in [PaperFacts.steps]); else "not found".
+     */
     private fun whereToPay(paper: PaperFacts): String = when {
         isPassed(paper) -> say(R.string.answer_overdue_contact)
-        else -> say(company(paper.issuer)?.where ?: R.string.answer_where_missing)
+        else -> company(paper.issuer)?.where?.let { say(it) }
+            ?: paper.steps.firstOrNull { it.startsWith(say(R.string.paper_says_pay)) }
+            ?: say(R.string.answer_where_missing)
     }
 
     private fun company(issuer: String?): Company? = when (issuer?.trim()?.lowercase()) {

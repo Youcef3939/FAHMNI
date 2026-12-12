@@ -173,6 +173,8 @@
     <string name="answer_already_paid">الخلاص تمّ من قبل. ما عندك ما تخلّص.</string>
     <string name="answer_overdue_contact">الأجل هذا فات. اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل.</string>
     <!-- Payment places: the first part of the verified spoken_derja of backend/app/data/procedures.json. -->
+    <!-- How the backend's "the paper says you can pay ..." sentence starts (paper_actions.py). -->
+    <string name="paper_says_pay">الورقة تقول: تنجّم تخلّص</string>
     <string name="where_steg">تنجم تخلّص في شبابيك الستاغ.</string>
     <string name="where_sonede">تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>
     <string name="where_topnet">تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. هاذا موش من مصدر رسمي، ثبّت مع الشركة.</string>

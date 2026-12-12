@@ -83,6 +83,20 @@ class PaperAnswersTest {
     }
 
     @Test
+    fun without_a_sourced_procedure_where_to_pay_is_what_the_paper_says() {
+        val says = strings.getValue("paper_says_pay") + " في الشبّاك."
+        val noProcedure = paper(type = "administrative_letter", issuer = "Acme", steps = listOf(says))
+        assertEquals(says, answer(Question.WHERE_TO_GO, noProcedure))
+        assertEquals(says, speaker.summary(noProcedure).split("\n").last())
+        // A sourced sender keeps its sentence, a passed deadline its warning, and other steps are not read out.
+        assertEquals(strings.getValue("where_steg"), answer(Question.WHERE_TO_GO, paper(issuer = "STEG", steps = listOf(says))))
+        val overdue = paper(issuer = "Acme", steps = listOf(says), deadline = "2026-12-01")
+        assertEquals(strings.getValue("answer_overdue_contact"), answer(Question.WHERE_TO_GO, overdue))
+        val english = paper(issuer = "Acme", steps = listOf("Pay at a counter."))
+        assertEquals(strings.getValue("answer_where_missing"), answer(Question.WHERE_TO_GO, english))
+    }
+
+    @Test
     fun a_receipt_is_already_paid() {
         val receipt = paper(type = "payment_receipt", deadline = null, date = "2026-12-01")
         assertEquals(strings.getValue("answer_already_paid"), answer(Question.WHERE_TO_GO, receipt))

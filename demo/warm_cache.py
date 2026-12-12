@@ -19,6 +19,7 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 STRINGS = ROOT / "android/app/src/main/res/values/strings.xml"
 MAX_CHUNK_CHARS = 400  # as in MainActivity
+PAPER_ACTIONS = "4_caisse_maladie.png"
 # Sentences the app says through /tts that do not depend on a paper.
 FIXED = [
     "intro_capture", "intro_papers", "intro_detail", "keep_question", "keep_done", "reminder_set",
@@ -71,7 +72,7 @@ def main() -> None:
 
     lines: list[tuple[str, str]] = []
     papers = sorted((ROOT / "demo/papers").glob("*.png"))
-    if len(papers) != 3:
+    if len(papers) != 4:
         sys.exit("Run first: python demo/make_papers.py")
     for paper in papers:
         response = client.post(
@@ -82,7 +83,13 @@ def main() -> None:
         answer = response.json()
         fields = answer.get("fields") or {}
         print(f"{paper.name}: {answer['outcome']} amount={fields.get('amount')} deadline={fields.get('deadline')}")
-        if answer["outcome"] != "answered":
+        # Paper 4 has no sourced procedure: it is read_only, with what the paper itself says.
+        if paper.name == PAPER_ACTIONS:
+            if not answer.get("steps_from_paper"):
+                sys.exit(f"{paper.name} did not get the paper's actions: check the paper or try again.")
+            # What the app says when asked where to pay.
+            lines += [(f"{paper.name} where", piece) for step in answer["steps"] for piece in chunks(step)]
+        elif answer["outcome"] != "answered":
             sys.exit(f"{paper.name} was not answered: check the paper or try again.")
         lines += [(paper.name, piece) for piece in chunks(answer["message"])]
     strings = android_strings()

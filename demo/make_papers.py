@@ -1,4 +1,4 @@
-"""Draws the three FAKE demo papers into demo/papers/ (not committed). Plain sheets: no logo, no colours,
+"""Draws the four FAKE demo papers into demo/papers/ (not committed). Plain sheets: no logo, no colours,
 no real layout. Every name and number is made up. Print them, or show them full screen.
 
     python demo/make_papers.py
@@ -28,17 +28,24 @@ PAPERS = {
         "TOPNET", "Facture internet", "", "Client : Personne Exemple", "", "Reference : SPEC-000333",
         "Montant a payer : 39,900 DT", f"Date limite de paiement : {DUE + timedelta(days=4):%d/%m/%Y}",
     ],
+    # A sender with no sourced procedure: the app says what the paper itself states.
+    "4_caisse_maladie.png": [
+        "Caisse d'assurance maladie", "(exemple fictif)", "", "Avis de cotisation", "Assure : Personne Exemple",
+        "Reference : TEST-0001", "Montant a payer : 120,000 TND", "Date limite de paiement : 15/01/2027", "",
+        "Paiement au guichet ou en ligne.",
+        "En cas de retard, une majoration sera appliquee.",
+    ],
 }
+BANNERS = {"4_caisse_maladie.png": "SPECIMEN - DOCUMENT FICTIF - DEMONSTRATION"}
 
 
 def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype("arialbd.ttf" if bold else "arial.ttf", size)
 
 
-def draw(lines: list[str]) -> Image.Image:
+def draw(lines: list[str], banner: str = "SPECIMEN - FAUX DOCUMENT - DEMONSTRATION") -> Image.Image:
     page = Image.new("RGB", SIZE, "white")
     pen = ImageDraw.Draw(page)
-    banner = "SPECIMEN - FAUX DOCUMENT - DEMONSTRATION"
     pen.text((90, 70), banner, font=font(40, bold=True), fill="black")
     pen.line((90, 140, SIZE[0] - 90, 140), fill="black", width=3)
     top = 220
@@ -52,5 +59,5 @@ def draw(lines: list[str]) -> Image.Image:
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     for name, lines in PAPERS.items():
-        draw(lines).save(OUT / name)
+        draw(lines, **({"banner": BANNERS[name]} if name in BANNERS else {})).save(OUT / name)
         print(OUT / name)

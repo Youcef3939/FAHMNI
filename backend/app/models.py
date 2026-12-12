@@ -70,18 +70,18 @@ class ProcedureMatch(BaseModel):
     spoken_derja: str | None = None
 
 
-class Explanation(BaseModel):
-    message: str
-    checklist: list[str]
-
-
 class AnalyzeResponse(BaseModel):
     paper_id: str | None = None
     outcome: Literal["answered", "read_only", "retake", "unsupported"]
     retake: bool
     reason: RetakeReason | None = None
     message: str
+    # The paper's type (an id of paper_types.py) and its Derja label; null on a retake.
+    # fields.doc_type keeps the older, coarser names.
+    doc_type: str | None = None
+    type_label: str | None = None
     fields: DocumentFields | None = None
+    # Always empty now; kept so that clients of the earlier response still parse it.
     checklist: list[str] = Field(default_factory=list)
     # The verified steps of the matched procedure (empty when none), for POST /ask.
     steps: list[str] = Field(default_factory=list)

@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from app.config import Settings
-from app.models import DocumentFields, Explanation, ProcedureMatch, ProcedureSource
+from app.models import DocumentFields, ProcedureMatch, ProcedureSource
 from app.orchestrator import AnalysisOrchestrator
 
 
@@ -24,19 +24,14 @@ def make_png() -> bytes:
 
 class FakeVision:
     def __init__(self) -> None:
-        self.explain_calls = 0
         self.ocr_text = OCR_TEXT
-        self.explanation = Explanation(
-            message="ادفع الفاتورة في شبّاك STEG.",
-            checklist=["تثبت من المبلغ وتاريخ الخلاص."],
-        )
 
     async def read(self, image: bytes, content_type: str) -> str:
         return self.ocr_text
 
     async def classify(self, text: str) -> DocumentFields:
         return DocumentFields(
-            doc_type="utility_bill",
+            doc_type="other_bill",
             issuer="STEG",
             amount="42.500 TND",
             deadline="2026-12-20",
@@ -45,19 +40,20 @@ class FakeVision:
             readable=True,
         )
 
-    async def explain(self, fields: DocumentFields, steps: list[str]) -> Explanation:
-        self.explain_calls += 1
-        return self.explanation
-
 
 class FakeSpeech:
     async def transcribe(self, audio: bytes, content_type: str) -> str:
         return "قداش؟"
 
 
+# The fixed text of the fake procedure (bundled entries keep theirs in procedures.json).
+FAKE_SPOKEN = "ادفع الفاتورة في شبّاك الخلاص."
+
+
 class FakeKnowledge:
-    def __init__(self, *, verified: bool = True) -> None:
+    def __init__(self, *, verified: bool = True, spoken: str | None = FAKE_SPOKEN) -> None:
         self.verified = verified
+        self.spoken = spoken
 
     def find(self, doc_type: str, issuer: str | None) -> ProcedureMatch | None:
         if doc_type != "utility_bill" or issuer != "STEG":
@@ -71,6 +67,7 @@ class FakeKnowledge:
                 reviewed_at="2026-01-01",
             ),
             verified=self.verified,
+            spoken_derja=self.spoken,
         )
 
 

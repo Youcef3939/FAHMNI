@@ -216,14 +216,16 @@ All responses include `Cache-Control: no-store`.
 
 | `outcome` | Meaning | `fields` |
 |---|---|---|
-| `answered` | Supported paper: a STEG, SONEDE, Topnet, Tunisie Telecom or Ooredoo bill (spoken facts, fixed Derja payment steps, source) or a payment receipt (`doc_type`: `payment_receipt`, says it is already paid and to keep it; `fields.date` holds the printed date and `deadline` is `null`). | Filled |
-| `read_only` | Paper was read and validated (a letter needs no amount or deadline), but there are no verified steps for it, or its deadline is before today (Africa/Tunis): the message then says so and to contact the issuer. The message still states type, issuer, amount, and deadline. | Filled |
+| `answered` | A bill with a verified procedure (STEG, SONEDE, Topnet, Tunisie Telecom or Ooredoo: spoken facts, fixed Derja payment steps, source) or a payment receipt with a date (says it is already paid and to keep it; `fields.date` holds the printed date and `deadline` is `null`). | Filled |
+| `read_only` | The facts that were read plus one fixed guidance sentence: a paper with no verified fixed text, a payment receipt with no date, a paper past its deadline, or a paper of unknown or low-confidence type. Medical and identity papers get a fixed refusal instead, with nothing read, saved or logged. | Filled (`null` for medical and identity papers) |
 | `retake` | Photo is not trustworthy enough. `reason` is one of: `too_dark`, `blurry`, `cut_off`, `numbers_not_clear`, `not_a_paper`. (`cut_off` means printed text lines are truncated at the edge or issuer/amount/date is missing; blank paper past the frame or nearby papers are not a reason.) | `null` |
+
+Besides `outcome`, the response carries `doc_type` and `type_label` (both `null` on a retake). The types, their modes, required fields and fixed Derja are one table in `backend/app/paper_types.py`. The model only picks a type; a known issuer overrides it, and `payment_receipt` needs proof of payment on the paper. `fields.doc_type` keeps its earlier, coarser values (`utility_bill`, `court_document`, `bank_letter`, ...) for the app.
 
 **Validation guarantees:**
 - Amounts and deadlines are only accepted if they literally appear in the OCR text (with digits and separators normalized).
 - The first sentence of `message` (type, issuer, amount, deadline) is constructed in code from validated fields.
-- The bundled procedures use fixed Derja, so the model writes none of the spoken message. For a verified procedure without fixed wording, the model writes an extra explanation, and any output containing a URL, email address, or phone number is discarded.
+- The model writes none of the spoken message of `/analyze`. A procedure without fixed wording gets the generic bill steps, and `checklist` is always empty.
 
 > The bundled STEG utility-bill procedure is based on the official payment instructions linked in the JSON record and was reviewed on 2026-12-11. Recheck the page before using it with real users.
 

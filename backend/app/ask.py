@@ -15,6 +15,7 @@ from .derja import ASK_FALLBACK
 from .models import AskRequest, AskResponse
 from .normalize import _MONTHS, _URL, _date_matches, _fold, _interpretations, normalize_text
 from .observability import measure_step
+from .paper_types import REFUSED_TYPES
 from .providers import ProviderError, VisionProvider
 
 
@@ -220,8 +221,8 @@ async def answer_question(
     provider: VisionProvider, request: AskRequest, timeout_s: float
 ) -> AskResponse:
     fallback = AskResponse(answer=ASK_FALLBACK, grounded=False)
-    # The app never stores medical papers; refuse here too so one is never sent to the model.
-    if (request.fields.type or "").casefold() == "medical":
+    # Medical and identity papers are never stored; refuse here too so one is never sent on.
+    if (request.fields.type or "").casefold() in REFUSED_TYPES:
         return fallback
     fields = request.fields.model_dump()
     try:

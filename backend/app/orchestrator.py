@@ -5,13 +5,10 @@ from uuid import uuid4
 
 from .config import Settings
 from .derja import (
-    MEDICAL_MESSAGE,
-    GENERIC_BILL_STEPS,
-    LETTER_NOTICE,
     OVERDUE_NOTICE,
     RETAKE_MESSAGES,
-    UNSUPPORTED_MESSAGE,
     build_key_sentence,
+    build_unknown_sentence,
     is_receipt,
 )
 from .issuers import resolve_issuer
@@ -19,7 +16,6 @@ from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
     DocumentFields,
-    Explanation,
     ProcedureMatch,
     ProcedureSource,
     RetakeReason,
@@ -33,14 +29,12 @@ from .normalize import (
     parse_date,
 )
 from .observability import measure_step
+from .paper_types import LETTER_NOTICE, UNKNOWN, PaperType, paper_type, resolve_type
 from .providers import ProviderError, TranscriptionProvider, VisionProvider
 
 
-TOOL_NAMES = ("capture", "read", "classify", "verify", "explain", "save_find")
+TOOL_NAMES = ("capture", "read", "classify", "verify", "save_find")
 MAX_LABEL_CHARS = 80
-MAX_CHECKLIST_ITEMS = 6
-# Papers that are not bills: read with whatever they state, even without an amount or a date.
-LETTER_TYPES = frozenset({"administrative_letter", "bank_letter", "court_document", "tax_notice"})
 # Africa/Tunis is UTC+1 all year (no daylight saving since 2009). A fixed offset needs no time zone
 # database, which Windows does not ship.
 TUNIS = timezone(timedelta(hours=1), "Africa/Tunis")
@@ -201,57 +195,57 @@ class AnalysisOrchestrator:
                 return self._retake("not_a_paper")
             raise
 
-        unsupported = self._unsupported(fields)
-        if unsupported is not None:
-            # Decided on the document type alone: nothing read from the paper is returned,
-            # saved or logged, and a clear paper of this kind is never sent back for a retake.
-            return unsupported
+        picked = paper_type(fields.doc_type)
+        if picked.mode == "refuse":
+            # Decided on the document type alone, whatever the photo quality: nothing read from
+            # the paper is returned, saved or logged, and it is never sent back for a retake.
+            return AnalyzeResponse(
+                outcome="read_only",
+                retake=False,
+                message=picked.guidance,
+                doc_type=picked.id,
+                type_label=picked.label_derja,
+                fields=None,
+                confidence=0,
+            )
 
-        validated, reason = self._validate(fields, text)
+        validated, kind, reason = self._validate(fields, text, picked)
         if validated is None:
             return self._retake(reason or "blurry")
 
-        key_sentence = build_key_sentence(validated)
         steps: list[str] = []
-        if is_receipt(validated.doc_type):
+        sources: list[ProcedureSource] = []
+        outcome = "read_only"
+        if kind is UNKNOWN:
+            # Only what was read and the advice to contact the sender: no steps are invented.
+            closing = OVERDUE_NOTICE if is_overdue(validated.deadline) else kind.guidance
+            message = f"{build_unknown_sentence(validated)} {closing}"
+        elif is_receipt(validated.doc_type):
             # Already paid: nothing to do, so no procedure lookup and no model-written extra.
-            message, checklist, sources, outcome = key_sentence, [], [], "answered"
+            message = build_key_sentence(validated, kind.label_derja)
+            # A receipt without a date is read as far as it goes, never retaken for it.
+            outcome = "answered" if validated.date else "read_only"
         else:
-            procedure = await run_tool("verify", lambda: self._verify(validated))
+            complete = all(getattr(validated, name) for name in kind.required)
+            procedure = None
+            if kind.mode == "full":
+                procedure = await run_tool("verify", lambda: self._verify(validated))
+            verified = procedure is not None and procedure.verified
+            label = (procedure.bill_label_derja if verified else None) or kind.label_derja
+            key_sentence = build_key_sentence(validated, label)
             if is_overdue(validated.deadline):
                 # Fixed text only: never tell someone to pay before a date that has passed.
-                label = procedure.bill_label_derja if procedure and procedure.verified else None
-                message = f"{build_key_sentence(validated, label)} {OVERDUE_NOTICE}"
-                checklist, sources, outcome = [], [], "read_only"
-            elif procedure is not None and procedure.verified and procedure.spoken_derja:
-                # Fixed text only: the key sentence (with the entry's bill label), then spoken_derja
-                # exactly as written. No model call, so nothing is added or rephrased.
-                key_sentence = build_key_sentence(validated, procedure.bill_label_derja)
+                message = f"{key_sentence} {OVERDUE_NOTICE}"
+            elif verified and complete and procedure.spoken_derja:
+                # Fixed text only: the key sentence, then spoken_derja exactly as written. No
+                # model call, so nothing is added or rephrased.
                 message = f"{key_sentence} {procedure.spoken_derja}"
-                checklist, sources, outcome = [], [procedure.source], "answered"
-                steps = procedure.steps
-            elif procedure is not None and procedure.verified and procedure.steps:
-                message, checklist = key_sentence, []
-                try:
-                    explanation = await run_tool(
-                        "explain", lambda: self.vision.explain(validated, procedure.steps)
-                    )
-                except ProviderError:
-                    explanation = None  # still speak the key facts
-                extra = self._safe_explanation(explanation, len(key_sentence))
-                if extra is not None:
-                    if extra[0]:
-                        message = f"{key_sentence} {extra[0]}"
-                    checklist = extra[1]
-                outcome = "answered"
-                sources = [procedure.source]
+                sources, outcome = [procedure.source], "answered"
                 steps = procedure.steps
             else:
-                # No official steps for this paper, but the user still hears the facts. A letter
+                # No fixed text for this paper: the facts and the table's sentence. A bill
                 # without both an amount and a date is never told to pay.
-                complete = validated.amount and validated.deadline
-                message = f"{key_sentence} {GENERIC_BILL_STEPS if complete else LETTER_NOTICE}"
-                checklist, sources, outcome = [], [], "read_only"
+                message = f"{key_sentence} {kind.guidance if complete else LETTER_NOTICE}"
 
         paper: SavedPaper | None = None
         if consent_to_save:
@@ -273,8 +267,9 @@ class AnalysisOrchestrator:
             outcome=outcome,
             retake=False,
             message=message,
+            doc_type=kind.id,
+            type_label=kind.label_derja,
             fields=validated,
-            checklist=checklist,
             steps=steps,
             sources=sources,
             confidence=validated.confidence,
@@ -303,94 +298,68 @@ class AnalysisOrchestrator:
             confidence=0,
         )
 
-    @staticmethod
-    def _unsupported(fields: DocumentFields) -> AnalyzeResponse | None:
-        """A fixed read_only answer for medical or unsupported papers, else None.
-
-        Medical papers are recognised from the document type alone, whatever the photo
-        quality, so they never loop through retakes. Other unsupported papers are only
-        recognised when the photo itself is not reported as poor; a poor photo of an
-        unknown paper still gets the normal retake advice.
-        """
-        doc_type = fields.doc_type.strip().casefold().replace(" ", "_")
-        if doc_type == "medical":
-            message = MEDICAL_MESSAGE
-        elif doc_type == "other" and fields.readable and fields.quality_issue is None:
-            message = UNSUPPORTED_MESSAGE
-        else:
-            return None
-        return AnalyzeResponse(
-            outcome="read_only",
-            retake=False,
-            message=message,
-            fields=None,
-            confidence=0,
-        )
-
     def _validate(
-        self, fields: DocumentFields, text: str
-    ) -> tuple[DocumentFields | None, RetakeReason | None]:
-        """Trust the model's fields only if they are confident, complete and in the OCR text."""
+        self, fields: DocumentFields, text: str, picked: PaperType
+    ) -> tuple[DocumentFields | None, PaperType, RetakeReason | None]:
+        """The type and the fields that can be trusted, or (None, type, retake reason)."""
         hint = fields.quality_issue
-        if not fields.readable or fields.confidence < self.settings.min_field_confidence:
-            return None, hint or "blurry"
-        # A receipt is already settled: its key date is the date printed on it, and it has
-        # no deadline. A bill needs an amount and a deadline; a letter needs neither, so it
-        # never loops on retakes. Complete key fields are never a retake, whatever the model
-        # said about blank paper or other papers in the frame.
-        receipt = is_receipt(fields.doc_type)
-        when = fields.date if receipt else fields.deadline
+        if not fields.readable:
+            return None, picked, hint or "blurry"
         # The issuer is optional: an unknown one is spoken as nothing, never guessed.
         issuer = resolve_issuer(_clean_label(fields.issuer), text)
-        letter = fields.doc_type.strip().casefold().replace(" ", "_") in LETTER_TYPES
-        if not letter and (not fields.amount or not when):
-            return None, hint or "cut_off"
+        uncertain = fields.confidence < self.settings.min_field_confidence
+        kind = UNKNOWN if uncertain else resolve_type(picked, issuer, text)
+        # An unknown or doubtful type is tolerated: a readable photo is never retaken for it,
+        # and a value that cannot be checked is left out.
+        tolerant = kind is UNKNOWN
+        if tolerant and (hint == "not_a_paper" or (uncertain and hint)):
+            return None, kind, hint
+
+        # A receipt is already settled: its key date is the date printed on it, and it has
+        # no deadline. Complete key fields are never a retake, whatever the model said about
+        # blank paper or other papers in the frame.
+        receipt = kind.id == "payment_receipt"
+        when = fields.date if receipt else fields.deadline
+        # Where code changed the type, the model did not look for that type's fields: a
+        # missing one is not a reason to retake.
+        strict = bool(kind.required) and kind.required == picked.required
+        values = {"amount": fields.amount, "deadline": fields.deadline, "date": fields.date}
+        if strict and not all(values[name] for name in kind.required):
+            return None, kind, hint or "cut_off"
 
         # A value that is given must still be printed on the paper. A letter's "amount"
         # without any number in it is simply no amount.
         amount = normalize_amount(fields.amount)
         if amount is None:
-            if not letter:
-                return None, "numbers_not_clear"
+            if strict:
+                return None, kind, "numbers_not_clear"
         elif not amount_in_text(amount, text):
-            return None, "numbers_not_clear"
+            if not tolerant:
+                return None, kind, "numbers_not_clear"
+            amount = None
         if when:
-            if not deadline_in_text(when, text):
-                return None, "numbers_not_clear"
-            when = parse_date(when) or " ".join(when.split())[:60]
+            if deadline_in_text(when, text):
+                when = parse_date(when) or " ".join(when.split())[:60]
+            elif tolerant:
+                when = None
+            else:
+                return None, kind, "numbers_not_clear"
         deadline, date = (None, when) if receipt else (when, None)
 
-        action = _clean_label(fields.action, limit=200)
         return (
             fields.model_copy(
                 update={
+                    "doc_type": kind.legacy_doc_type,
                     "issuer": issuer,
                     "amount": amount.text if amount else None,
                     "deadline": deadline,
                     "date": date,
-                    "action": action,
+                    "action": None if tolerant else _clean_label(fields.action, limit=200),
                 }
             ),
+            kind,
             None,
         )
-
-    def _safe_explanation(
-        self, explanation: Explanation | None, key_sentence_chars: int
-    ) -> tuple[str, list[str]] | None:
-        """Model text that is safe to speak, or None if it must be discarded."""
-        if explanation is None:
-            return None
-        texts = [explanation.message, *explanation.checklist]
-        if any(contains_contact_info(text) for text in texts):
-            return None
-        budget = self.settings.tts_max_chars - key_sentence_chars - 1
-        message = _fit_sentences(explanation.message, budget)
-        limit = self.settings.tts_max_chars
-        checklist = [
-            item for item in (" ".join(i.split()) for i in explanation.checklist)
-            if item and len(item) <= limit
-        ][:MAX_CHECKLIST_ITEMS]
-        return message, checklist
 
     async def _verify(self, fields: DocumentFields) -> ProcedureMatch | None:
         return self.knowledge.find(fields.doc_type, fields.issuer)
@@ -413,13 +382,3 @@ def _clean_label(value: str | None, limit: int = MAX_LABEL_CHARS) -> str | None:
     if not cleaned or contains_contact_info(cleaned):
         return None
     return cleaned[:limit]
-
-
-def _fit_sentences(text: str, budget: int) -> str:
-    """Keep whole sentences within ``budget`` characters ('' if none fit)."""
-    text = " ".join(text.split())
-    if len(text) <= budget:
-        return text
-    head = text[: max(budget, 0)]
-    end = max(head.rfind(mark) for mark in ".!؟?")
-    return head[: end + 1] if end > 0 else ""

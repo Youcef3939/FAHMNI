@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.models import DocumentFields, Explanation
+from app.models import DocumentFields
 from app.providers import GeminiProvider, GroqWhisperProvider, ProviderError
 
 from .conftest import APP_KEY, AUTH, make_png
@@ -44,41 +44,6 @@ async def test_gemini_classifies_to_structured_fields():
         result = await provider.classify("sample bill")
 
     assert result == DocumentFields.model_validate(fields_json)
-
-
-@pytest.mark.asyncio
-async def test_gemini_returns_derja_explanation_and_checklist():
-    expected = {
-        "message": "الفاتورة تتخلص قبل 20 ديسمبر.",
-        "checklist": ["تثبت من المبلغ المكتوب في الفاتورة."],
-    }
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert body["generationConfig"]["responseMimeType"] == "application/json"
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {"content": {"parts": [{"text": json.dumps(expected)}]}}
-                ]
-            },
-        )
-
-    fields = DocumentFields(
-        doc_type="utility_bill",
-        issuer="STEG",
-        amount="42 TND",
-        deadline="2026-12-20",
-        action="Pay on time",
-        confidence=0.9,
-        readable=True,
-    )
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = GeminiProvider(Settings(gemini_api_key="test-key"), client)
-        result = await provider.explain(fields, ["Follow the bill instructions."])
-
-    assert result == Explanation.model_validate(expected)
 
 
 @pytest.mark.asyncio

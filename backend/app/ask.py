@@ -1,8 +1,8 @@
 """POST /ask: a question about one paper, answered only from the facts the app sends.
 
 The model is told to use nothing else, and the code then checks every link, phone number, amount
-and date of its answer against those facts. An answer that fails the check is replaced by the fixed
-sentence. The check cannot verify other claims (for example a payment place), which rely on the
+and date of its answer against those facts, and every payment place or app it names. An answer that
+fails the check is replaced by the fixed sentence. Other claims cannot be verified and rely on the
 prompt. The question, the facts and the answer are never logged.
 """
 
@@ -57,6 +57,19 @@ _SMALL_NUMBER_WORDS = frozenset(
         "صفر واحد زوز اثنين ثنين ثلاثة تلاثة أربعة خمسة ستة سبعة ثمانية تمنية تسعة عشرة "
         "حداش اثناش طناش ثلطاش أربعطاش خمسطاش سطاش سبعطاش ثمنطاش تسعطاش"
     ).split()
+)
+
+
+# A payment place or app the answer may name, and the words in the facts that allow it.
+_PLACES = (
+    (r"بوسط|البريد", r"post|بوسط|البريد"),
+    (r"شباك|شبابيك|وكال[ةه]|فرع|مكتب", r"counter|agency|office|desk|branch|شباك|شبابيك|وكال|مكتب"),
+    (r"(?<!\w)(?:ال|بال|في ال)?بنك", r"bank|بنك"),
+    (r"دي ?17|d17", r"d17|دي ?17"),
+    (r"باي ?سمارت|paysmart", r"paysmart|باي ?سمارت"),
+    (r"ماي تي تي|my ?tt", r"my ?tt|ماي تي تي"),
+    (r"ماي ?أ?اوريدو|my ?ooredoo", r"my ?ooredoo|ماي اوريدو"),
+    (r"مغاز|حانوت|كشك|قباضة|بلدية|معتمدية|صيدلية", r"مغاز|حانوت|كشك|قباضة|بلدية|معتمدية|صيدلية"),
 )
 
 
@@ -147,6 +160,10 @@ def uses_only_input_facts(answer: str, texts: list[str], amount: str | None) -> 
     """False if the answer has a link, phone number, amount or date that is not in the input."""
     facts = _Facts(texts, amount)
     text = _plain(answer)
+    known = " ".join(map(_plain, texts))
+    for named, evidence in _PLACES:
+        if re.search(_plain(named), text) and not re.search(_plain(evidence), known):
+            return False
     for link in _links(text):
         if link not in facts.links:
             return False

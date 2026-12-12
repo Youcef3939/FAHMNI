@@ -221,12 +221,15 @@ def allowed(answer, *extra):
         "آخر أجل 20/12/2026، يعني قبل 20 ديسمبر.",
         "قبل 20/12 في شهر ديسمبر 2026.",
         "تنجم تخلّص في شبابيك الستاغ بالشيك ولا بالفلوس.",
-        "تنجم تخلّص بتطبيق ماي تي تي.",
         "عندك عشرة أيام.",
     ],
 )
 def test_facts_from_the_input_are_allowed(answer):
     assert allowed(answer)
+
+
+def test_the_my_tt_app_is_not_read_as_the_month_of_may():
+    assert allowed("تنجم تخلّص بتطبيق ماي تي تي.", "You can pay online with the My TT app.")
 
 
 @pytest.mark.parametrize(
@@ -271,3 +274,17 @@ def test_links_phones_and_periods_from_the_input_are_allowed():
     assert allowed("اتّصل على 71123456 ولا شوف portail.sonede.com.tn.", *extra)
     assert allowed("خلّص 30% بتطبيق دي 17 في 15 يوم.", *extra)
     assert not allowed("اتّصل على 123456.", *extra)  # a part of a phone number
+
+
+@pytest.mark.parametrize(
+    ("answer", "steps", "allowed"),
+    [
+        ("خلّص في البوسطة.", [], False),
+        ("خلّص في البوسطة.", ["You can pay in a Tunisian Post office."], True),
+        ("تنجم تخلّص في أي مغازة.", ["You can pay in a Tunisian Post office."], False),
+        ("تخلّص في شبابيك الستاغ.", ["Pay at a STEG counter."], True),
+        ("تخلّص بتطبيق دي 17.", ["Pay at a STEG counter."], False),
+    ],
+)
+def test_a_payment_place_must_be_in_the_facts(answer, steps, allowed):
+    assert uses_only_input_facts(answer, ["STEG", *steps], None) is allowed

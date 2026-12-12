@@ -47,6 +47,8 @@ enum class Guide(
     ASK_YESNO("ask_yesno", R.string.ask_yesno, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
     COMMANDS_HELP("commands_help", R.string.commands_help, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
     NOT_UNDERSTOOD("not_understood", R.string.not_understood, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),
+    ASK_REMINDER("ask_reminder", R.string.ask_reminder, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    NOTIF_PERMISSION("notif_permission", R.string.notif_permission, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
 }
 
 /**

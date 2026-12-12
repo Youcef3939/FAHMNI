@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -88,6 +89,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.fahimni.ui.theme.FahimniTheme
 import java.io.File
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -124,7 +126,7 @@ class MainActivity : ComponentActivity() {
     private var resumeAsk: (() -> Unit)? = null
 
     /** A question waiting for yes (أيه) or no. */
-    private enum class Confirm { READ, SAVE, DELETE, CONSENT, SHARE }
+    private enum class Confirm { READ, SAVE, DELETE, CONSENT, SHARE, REMINDER }
 
     /** Sensitive values found on the photo. Memory only: never written to disk, never logged. */
     private val sensitive = mutableStateOf<List<Finding>>(emptyList())
@@ -157,6 +159,16 @@ class MainActivity : ComponentActivity() {
         onMicResult(granted)
     }
 
+    // Deadline reminders. Memory only, except the record that WaitingPapers keeps (encrypted).
+    private var savedFacts: OfflineFacts? = null          // what the on-device read found, for the paper being saved
+    private var pendingReminderId: String? = null        // the saved paper the reminder question is about
+    private var pendingOpenPaper: String? = null         // a tapped notification waits for the screen to be ready
+    private var cameraShown = false                      // the camera has been on screen (the app is ready for it)
+    private var notifContinuation: (() -> Unit)? = null  // what to do when the notification dialog is answered
+    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onNotifResult(granted)
+    }
+
     // Offline mode.
     private lateinit var network: NetworkMonitor
     private lateinit var waiting: WaitingPapers
@@ -176,7 +188,7 @@ class MainActivity : ComponentActivity() {
 
     /** Allowed moves. DONE can also be reached from any middle state when the user leaves the screen. */
     private val allowed = mapOf(
-        Flow.SCANNING to setOf(Flow.CAPTURED),
+        Flow.SCANNING to setOf(Flow.CAPTURED, Flow.ANSWER),  // ANSWER: a tapped reminder speaks a saved paper
         Flow.CAPTURED to setOf(Flow.MASKING, Flow.SCANNING, Flow.DONE),
         Flow.MASKING to setOf(Flow.UPLOADING, Flow.ANSWER, Flow.SCANNING, Flow.DONE),
         Flow.UPLOADING to setOf(Flow.ANSWER, Flow.SCANNING, Flow.DONE),
@@ -221,7 +233,9 @@ class MainActivity : ComponentActivity() {
             cacheDir.listFiles { f -> f.name.startsWith("paper_") && f.name.endsWith(".jpg") ||
                 f.name.endsWith("_masked.jpg") || f.name.startsWith(VoiceRecorder.FILE_PREFIX) }
                 ?.forEach { it.delete() }
+            waiting.purgeOldRecords()
         }
+        rememberOpenRequest(intent)
         setContent {
             FahimniTheme {
                 // The app is Arabic: always right-to-left, whatever the phone language is.
@@ -238,6 +252,15 @@ class MainActivity : ComponentActivity() {
         // While the app is open, when the connection is there: waiting papers, but only between two scans.
         network.start { runOnUiThread { if (flow.value == Flow.DONE) processWaiting() } }
         resumeAsk?.invoke()
+        if (cameraShown) maybeOpenSavedPaper()  // not on a cold start: onCameraReady does it
+    }
+
+    /** A tapped reminder notification, when the app was already open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        rememberOpenRequest(intent)
+        if (visible && cameraShown) maybeOpenSavedPaper()
     }
 
     override fun onStop() {
@@ -347,10 +370,13 @@ class MainActivity : ComponentActivity() {
             Step.Camera -> CameraScreen(
                 message = spoken.value,
                 onCameraReady = {
+                    cameraShown = true
                     if (!cameraAnnounced) {
                         cameraAnnounced = true
-                        announce(Guide.WELCOME)
+                        // Opened from a reminder: the saved paper is spoken instead of the welcome.
+                        if (pendingOpenPaper == null) announce(Guide.WELCOME)
                     }
+                    maybeOpenSavedPaper()
                 },
                 onMyPapers = {
                     announceText(papersMessage, AvatarState.TALK)
@@ -998,6 +1024,7 @@ class MainActivity : ComponentActivity() {
                 val cannotRead = facts == null || facts.isEmpty
                 val text = if (cannotRead) getString(R.string.offline_cannot_read) else offlineSentence(facts!!)
                 if (!cannotRead) setShareSummary(null, text)  // the sentence already says issuer, amount and date
+                savedFacts = facts  // if the paper is saved, its deadline can get a reminder
                 answerSentences = listOf(text)  // for Repeat (the phone TTS reads it again)
                 answerAudio = arrayOfNulls(1)
                 announceTextQueued(text, if (cannotRead) AvatarState.STOP else AvatarState.TALK, session) {
@@ -1016,8 +1043,12 @@ class MainActivity : ComponentActivity() {
         }
         facts.amount?.let { parts += getString(R.string.offline_part_amount, it) }
         facts.deadline?.let {
-            val month = resources.getStringArray(R.array.months)[it.month - 1]
-            parts += getString(R.string.offline_part_deadline, "${it.day} $month ${it.year}")
+            // A deadline before today is never read as upcoming.
+            val passed = ReminderTimes.isOverdue(it.year, it.month, it.day, System.currentTimeMillis(), TimeZone.getDefault())
+            parts += getString(
+                if (passed) R.string.offline_part_deadline_passed else R.string.offline_part_deadline,
+                spokenDeadline(it),
+            )
         }
         parts += getString(R.string.offline_warning)
         return parts.joinToString(" ")
@@ -1214,15 +1245,123 @@ class MainActivity : ComponentActivity() {
     private fun saveForLater() {
         val masked = maskedCopy ?: return
         maskedCopy = null
+        val session = scanSession
+        val facts = savedFacts
         ioExecutor.execute {
-            val saved = waiting.save(masked)
+            val id = waiting.save(masked)
             masked.delete()  // saved: only the encrypted copy remains. Not saved: nothing remains.
+            // A deadline that is still ahead: keep what a reminder needs (encrypted), and offer the reminder.
+            val deadline = facts?.deadline
+            val remind = id != null && facts != null && deadline != null &&
+                ReminderTimes.slots(deadline.year, deadline.month, deadline.day, System.currentTimeMillis(), TimeZone.getDefault())
+                    .isNotEmpty() &&
+                waiting.saveMeta(SavedPaperMeta(id, facts.issuer, facts.amount, deadline))
             runOnUiThread {
                 waitingCount.intValue = waiting.count()
+                val saved = id != null
                 announceText(
                     getString(if (saved) R.string.save_done else R.string.save_failed),
                     if (saved) AvatarState.TALK else AvatarState.STOP,
-                )
+                ) {
+                    // The question comes after "saved", unless the user has moved on meanwhile.
+                    if (remind && id != null) runOnUiThread { if (session == scanSession) askReminder(id) }
+                }
+            }
+        }
+    }
+
+    // ---- Deadline reminders ---------------------------------------------------------------------------
+
+    /** "Do you want a reminder?" with the existing yes / no flow (buttons, volume keys, voice). */
+    private fun askReminder(id: String) {
+        pendingReminderId = id
+        pendingConfirm.value = Confirm.REMINDER
+        askByVoice(Confirm.REMINDER)
+    }
+
+    /**
+     * Yes to the reminder: on Android 13+ the notification permission comes first (spoken explanation, then the
+     * system dialog, once). Refused: the alarms are set anyway and nothing more is asked; the rest of the app works.
+     */
+    private fun acceptReminder() {
+        val id = pendingReminderId ?: return
+        pendingReminderId = null
+        val session = scanSession
+        withNotificationPermission(session) {
+            ioExecutor.execute {
+                val meta = waiting.loadMeta(id)
+                val count = meta?.let { ReminderScheduler.schedule(this, it) } ?: 0
+                runOnUiThread {
+                    if (count > 0) announceText(getString(R.string.reminder_set), AvatarState.TALK) else vibrate(this)
+                }
+            }
+        }
+    }
+
+    private fun withNotificationPermission(session: Int, proceed: () -> Unit) {
+        val needed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED && !prefs.getBoolean(KEY_NOTIF_REFUSED, false)
+        if (!needed) {
+            proceed()
+            return
+        }
+        notifContinuation = proceed
+        announce(Guide.NOTIF_PERMISSION) {
+            runOnUiThread {
+                if (session == scanSession && notifContinuation != null) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    notifContinuation = null
+                }
+            }
+        }
+    }
+
+    private fun onNotifResult(granted: Boolean) {
+        val next = notifContinuation
+        notifContinuation = null
+        if (!granted) prefs.edit().putBoolean(KEY_NOTIF_REFUSED, true).apply()  // never asked again
+        next?.invoke()
+    }
+
+    // ---- A tapped reminder ----------------------------------------------------------------------------
+
+    private fun rememberOpenRequest(intent: Intent?) {
+        if (intent?.action != ReminderNotifier.ACTION_OPEN_PAPER) return
+        pendingOpenPaper = intent.getStringExtra(ReminderNotifier.EXTRA_PAPER_ID)
+        intent.action = null  // handled once: a rotation does not speak it again
+    }
+
+    /**
+     * Speaks the paper of a tapped reminder, once the app can show it. If a scan is in the middle, the request
+     * waits (the next time the camera is ready it is tried again).
+     */
+    private fun maybeOpenSavedPaper() {
+        val id = pendingOpenPaper ?: return
+        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) return
+        pendingOpenPaper = null
+        ioExecutor.execute {
+            val meta = waiting.loadMeta(id)
+            runOnUiThread { if (meta != null) showSavedPaper(meta) else vibrate(this) }  // deleted since
+        }
+    }
+
+    /** Speaks a saved paper with the answer path: online through /tts, otherwise the phone's reading of the text. */
+    private fun showSavedPaper(meta: SavedPaperMeta) {
+        if (flow.value == Flow.DONE) startScanning(announceNoPaper = false) else if (flow.value == Flow.SCANNING) clearSensitive() else return
+        val session = scanSession
+        if (!goTo(Flow.ANSWER)) return
+        releaseCamera()  // answer mode: the camera is off
+        val text = offlineSentence(OfflineFacts(meta.amount, meta.deadline, meta.issuer))
+        setShareSummary(null, text)
+        if (backend.configured && hasConsent()) {
+            speakSentences(text, session) { runOnUiThread { if (session == scanSession) enterDone(askToSave = false) } }
+        } else {
+            answerSentences = listOf(text)
+            answerAudio = arrayOfNulls(1)
+            announceTextQueued(text, AvatarState.TALK, session) {
+                runOnUiThread { if (session == scanSession) enterDone(askToSave = false) }
             }
         }
     }
@@ -1259,7 +1398,7 @@ class MainActivity : ComponentActivity() {
                             if (session != scanSession || !visible) break  // a new scan or leaving: stop
                         }
                         if (!ok.get()) break
-                        waiting.delete(paper)
+                        waiting.delete(paper, keepReminder = true)  // the photo goes; the reminder the user asked for stays
                         runOnUiThread { waitingCount.intValue = waiting.count() }
                     } finally {
                         temp.delete()
@@ -1329,6 +1468,7 @@ class MainActivity : ComponentActivity() {
             Confirm.SAVE -> saveForLater()
             Confirm.DELETE -> deleteWaiting()
             Confirm.SHARE -> shareNow()
+            Confirm.REMINDER -> acceptReminder()
             Confirm.CONSENT -> {
                 prefs.edit().putBoolean(KEY_CONSENT, true).apply()  // remembered
                 pendingUpload?.let { upload(it, scanSession) }
@@ -1343,6 +1483,7 @@ class MainActivity : ComponentActivity() {
         vibrate(this)
         stopVoiceAndAudio()
         if (question == Confirm.SAVE) deleteMaskedCopy()  // not saved: nothing is kept
+        if (question == Confirm.REMINDER) pendingReminderId = null  // no reminder: the paper stays saved
         // No consent: nothing is sent. The photo is read on the phone only.
         if (question == Confirm.CONSENT) {
             pendingUpload?.let {
@@ -1371,6 +1512,8 @@ class MainActivity : ComponentActivity() {
         pendingUpload = null
         answerSentences = emptyList()
         answerAudio = emptyArray()
+        savedFacts = null
+        pendingReminderId = null
         shareText = null
         shareReady.value = false
         sensitive.value = emptyList()
@@ -1424,6 +1567,8 @@ class MainActivity : ComponentActivity() {
             Confirm.SAVE -> announceText(getString(R.string.save_question), AvatarState.TALK, done)
             Confirm.DELETE -> announceText(getString(R.string.delete_question), AvatarState.TALK, done)
             Confirm.SHARE -> announceText(getString(R.string.share_question), AvatarState.TALK, done)
+            // A recorded clip; without it the text is shown and the phone vibrates (never read by TTS).
+            Confirm.REMINDER -> announce(Guide.ASK_REMINDER, done)
         }
     }
 
@@ -1580,9 +1725,10 @@ class MainActivity : ComponentActivity() {
         val NOT_SCAN_GUIDANCE = setOf(
             Guide.CAPTURED, Guide.PERMISSION, Guide.DENIED, Guide.MASKED, Guide.CONSENT, Guide.ASK_YESNO,
             Guide.COMMANDS_HELP, Guide.NOT_UNDERSTOOD, Guide.SENSITIVE_WARNING, Guide.MIC_PERMISSION,
-            Guide.USE_KEYS,
+            Guide.USE_KEYS, Guide.ASK_REMINDER, Guide.NOTIF_PERMISSION,
         )
         const val KEY_MIC_REFUSED = "mic_refused"
+        const val KEY_NOTIF_REFUSED = "notif_refused"
         const val TAG = "MainActivity"
         const val VOICE = "Voice"
         const val FLOW = "Flow"

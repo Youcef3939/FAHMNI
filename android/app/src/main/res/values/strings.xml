@@ -46,6 +46,8 @@
     <string name="offline_part_issuer">هاذي ورقة من %1$s.</string>
     <string name="offline_part_amount">المبلغ %1$s دينار.</string>
     <string name="offline_part_deadline">الأجل الأخير %1$s.</string>
+    <!-- PLACEHOLDER Derja for a native speaker: said instead of the line above when the deadline is before today. -->
+    <string name="offline_part_deadline_passed">الأجل الأخير فات، كان %1$s.</string>
     <string name="offline_warning">قريتها كان على التليفون، وما تأكّدتش منها.</string>
     <string name="offline_cannot_read">ما نجّمش نقرا الورقة من غير إنترنت.</string>
     <string name="issuer_steg">الستاغ</string>
@@ -96,6 +98,18 @@
     <string name="share_line_issuer">الجهة: %1$s</string>
     <string name="share_line_amount">المبلغ: %1$s</string>
     <string name="share_line_date">التاريخ: %1$s</string>
+    <!-- Deadline reminders (PLACEHOLDER Derja, to be checked by a native speaker) -->
+    <string name="ask_reminder">تحب نفكّرك قبل آخر أجل؟ جاوبني بأيه ولا لا.</string>
+    <string name="notif_permission">باش نفكّرك، نحتاج إذن الإشعارات. توّا باش يطلعلك سؤال. اختار الخيار الأول.</string>
+    <string name="reminder_set">تمام، باش نفكّرك.</string>
+    <string name="reminder_channel">تذكير بالأوراق</string>
+    <string name="reminder_channel_description">تذكير قبل آخر أجل الورقة</string>
+    <!-- On the lock screen: nothing about the paper. -->
+    <string name="reminder_public_text">عندك ورقة تستنى.</string>
+    <!-- After unlocking: issuer and deadline. -->
+    <string name="reminder_title_issuer">ورقة من %1$s</string>
+    <string name="reminder_title">ورقة</string>
+    <string name="reminder_text">الأجل الأخير %1$s. اضغط باش نسمعك الورقة.</string>
     <string name="scan_another">صوّر ورقة أخرى</string>
     <string name="scan_another_description">صوّر ورقة أخرى. زر باش نبدا مسح جديد.</string>
 </resources>

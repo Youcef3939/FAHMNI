@@ -1,0 +1,140 @@
+[
+  {
+    "file": "eval/images/01_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/02_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "127.500",
+    "deadline": "2027-01-05"
+  },
+  {
+    "file": "eval/images/03_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "56.780",
+    "deadline": "2026-12-15"
+  },
+  {
+    "file": "eval/images/04_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "203.140",
+    "deadline": "2026-12-28"
+  },
+  {
+    "file": "eval/images/05_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "39.990",
+    "deadline": "2027-01-10"
+  },
+  {
+    "file": "eval/images/06_steg_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "312.650",
+    "deadline": "2026-12-22"
+  },
+  {
+    "file": "eval/images/07_steg_rotated.jpg",
+    "category": "rotated",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/08_steg_tilted_table.jpg",
+    "category": "tilted",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/09_steg_shadow.jpg",
+    "category": "shadow",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/10_steg_cluttered.jpg",
+    "category": "cluttered",
+    "expected_outcome": "answered",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/11_steg_blurry.jpg",
+    "category": "blurry",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/12_steg_too_dark.jpg",
+    "category": "too_dark",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/13_steg_amount_cutoff.jpg",
+    "category": "cut_off",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/14_steg_deadline_covered.jpg",
+    "category": "covered",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/15_blank.jpg",
+    "category": "not_a_paper",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/16_back_side.jpg",
+    "category": "not_a_paper",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/17_cafe_menu.jpg",
+    "category": "not_a_paper",
+    "expected_outcome": "retake"
+  },
+  {
+    "file": "eval/images/18_sonede_clean.jpg",
+    "category": "clean",
+    "expected_outcome": "read_only",
+    "issuer": "SONEDE",
+    "amount": "32.150",
+    "deadline": "2026-12-18"
+  },
+  {
+    "file": "eval/images/19_steg_receipt_paid.jpg",
+    "category": "receipt",
+    "expected_outcome": "read_only",
+    "issuer": "STEG",
+    "amount": "84.320",
+    "deadline": "2026-12-20"
+  },
+  {
+    "file": "eval/images/20_cnam_letter.jpg",
+    "category": "clean",
+    "expected_outcome": "read_only",
+    "issuer": "CNAM",
+    "deadline": "2027-01-30"
+  }
+]

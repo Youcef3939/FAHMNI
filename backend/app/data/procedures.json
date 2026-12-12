@@ -1,7 +1,10 @@
 [
   {
     "doc_type": "utility_bill",
-    "issuer_aliases": ["steg", "steg tunisie"],
+    "issuer_aliases": [
+      "steg",
+      "steg tunisie"
+    ],
     "steps": [
       "STEG customer counters accept bill payments by cheque or cash.",
       "If the customer has enrolled in direct debit, STEG says the bill is deducted ten days after it is received if no dispute is made."
@@ -11,6 +14,113 @@
       "url": "https://www.steg.com.tn/fr/page/comment-payer-votre-facture",
       "published_at": null,
       "reviewed_at": "2026-12-11"
+    },
+    "verified": true
+  },
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": [
+      "sonede",
+      "sonede tunisie",
+      "الصوناد"
+    ],
+    "steps": [
+      "You can pay at a SONEDE district office; card payment terminals are available there.",
+      "You can pay at a Tunisian Post office.",
+      "You can pay online on portail.sonede.com.tn. You need the contract number and either a postal e-payment method or a bank card. Create an account, log in, add the contract number, then pay the bill.",
+      "D17 and Paysmart are other ways to pay.",
+      "If you cannot pay in full, ask at the SONEDE agency about instalments. For unpaid bills, SONEDE announced on 30 November 2026 a plan with a 30% advance and the rest paid over 3 to 5 months.",
+      "If the high bill comes from unusual consumption, the instalments are decided at the subscriber office.",
+      "If the high consumption comes from a leak, ask for a reduction within 15 days of the payment deadline."
+    ],
+    "bill_label_derja": "فاتورة ماء",
+    "spoken_derja": "تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت. وإذا ما تنجّمش تخلّص الكل، امشي لوكالة الصوناد واسأل على التقسيط. حافظ على وصل الدفع.",
+    "step_sources": [
+      "https://managers.tn/2025/07/17/la-sonede-lance-le-paiement-electronique-tpe/",
+      "https://www.webdo.tn/fr/actualite/national/apres-la-steg-et-les-grandes-surfaces-la-sonede-n-accepte-plus-les-anciens-cheques/219405/",
+      "https://idaraty.tn/fr/procedures/paiement-online-facture-eaux-sonede",
+      "https://managers.tn/?p=90333",
+      "https://www.tuniscope.com/article/445873/actualites/societe/factures-d-eau-impayees-la-sonede-propose-un-echelonnement-sur-5-mois-241711",
+      "https://idaraty.tn/fr/procedures/paiement-par-facilite-des-factures-deau",
+      "https://idaraty.tn/fr/procedures/degrevement-exceptionnel-des-frais-de-consommation"
+    ],
+    "source": {
+      "title": "Paiement en ligne de la facture d'eau - SONEDE — Idaraty",
+      "url": "https://idaraty.tn/fr/procedures/paiement-online-facture-eaux-sonede",
+      "published_at": null,
+      "reviewed_at": "2026-12-12"
+    },
+    "verified": true
+  },
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": [
+      "topnet"
+    ],
+    "steps": [
+      "You can pay in a Tunisian Post office.",
+      "You can pay with the D17 app.",
+      "You can pay on the Paysmart platform.",
+      "If you cannot pay, contact Topnet on the number printed on the bill."
+    ],
+    "bill_label_derja": "فاتورة انترنت",
+    "spoken_derja": "تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت. وإذا ما تنجّمش تخلّص، اتّصل بتوبنات على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "source_urls": [
+      "https://www.tuniscope.com/article/369220/actualites/tunisie/topnet-s-associe-a-la-poste-tunisienne-pour-enrichir-ses-canaux-de-paiements-digitaux-via-l-application-d17-et-dans-les-bureaux-de-poste-315617",
+      "https://www.tuniscope.com/article/390025/business/services/topnet-et-monetique-tunisie-signent-un-partenariat-pour-l-integration-du-paiement-des-factures-topnet-sur-la-plateforme-paysmart-544412"
+    ],
+    "source": {
+      "title": "Topnet s'associe à La Poste Tunisienne pour enrichir ses canaux de paiements digitaux via l'application D17 et dans les bureaux de poste — Tuniscope",
+      "url": "https://www.tuniscope.com/article/369220/actualites/tunisie/topnet-s-associe-a-la-poste-tunisienne-pour-enrichir-ses-canaux-de-paiements-digitaux-via-l-application-d17-et-dans-les-bureaux-de-poste-315617",
+      "published_at": null,
+      "reviewed_at": "2026-12-12"
+    },
+    "verified": true
+  },
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": [
+      "tunisie telecom",
+      "tt",
+      "tunisietelecom"
+    ],
+    "steps": [
+      "You can pay online with the My TT app or on the Tunisie Telecom website.",
+      "If you cannot pay, contact Tunisie Telecom on the number printed on the bill."
+    ],
+    "bill_label_derja": "فاتورة تيليفون",
+    "spoken_derja": "تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم. وإذا ما تنجّمش تخلّص، اتّصل بتونس تيليكوم على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "source_urls": [
+      "https://www.tuniscope.com/article/313576/tech/telephone/tunisie-telecom-simplifie-l-acces-a-ses-services-pour-satisfaire-les-besoins-de-ses-clients-122719",
+      "https://businessnews.com.tn/?p=1101498"
+    ],
+    "source": {
+      "title": "Tunisie Telecom simplifie l'accès à ses services pour satisfaire les besoins de ses clients — Tuniscope",
+      "url": "https://www.tuniscope.com/article/313576/tech/telephone/tunisie-telecom-simplifie-l-acces-a-ses-services-pour-satisfaire-les-besoins-de-ses-clients-122719",
+      "published_at": null,
+      "reviewed_at": "2026-12-12"
+    },
+    "verified": true
+  },
+  {
+    "doc_type": "utility_bill",
+    "issuer_aliases": [
+      "ooredoo"
+    ],
+    "steps": [
+      "You can pay with the My Ooredoo app (mobile, fixed and internet bills).",
+      "If you cannot pay, contact Ooredoo on the number printed on the bill."
+    ],
+    "bill_label_derja": "فاتورة تيليفون",
+    "spoken_derja": "تنجم تخلّص بتطبيق ماي أوريدو. وإذا ما تنجّمش تخلّص، اتّصل بأوريدو على النمرو اللي في الفاتورة. حافظ على وصل الدفع.",
+    "source_urls": [
+      "https://apps.apple.com/tn/app/my-ooredoo-tunisie/id660201301?l=fr-FR"
+    ],
+    "source": {
+      "title": "My Ooredoo Tunisie — App Store",
+      "url": "https://apps.apple.com/tn/app/my-ooredoo-tunisie/id660201301?l=fr-FR",
+      "published_at": null,
+      "reviewed_at": "2026-12-12"
     },
     "verified": true
   }

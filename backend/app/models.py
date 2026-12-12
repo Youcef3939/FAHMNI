@@ -65,6 +65,9 @@ class ProcedureMatch(BaseModel):
     steps: list[str]
     source: ProcedureSource
     verified: bool
+    # Optional fixed Derja (see derja.py). With spoken_derja the answer is fixed text only.
+    bill_label_derja: str | None = None
+    spoken_derja: str | None = None
 
 
 class Explanation(BaseModel):
@@ -97,6 +100,11 @@ class IntentName(str, Enum):
     REPEAT = "repeat"
     STOP = "stop"
     FIND_SAVED_PAPER = "find_saved_paper"
+    YES = "yes"
+    NO = "no"
+    SCAN_ANOTHER = "scan_another"
+    READ_NUMBERS = "read_numbers"
+    UNKNOWN = "unknown"  # nothing or several intents matched: the app must confirm
 
 
 class IntentResponse(BaseModel):

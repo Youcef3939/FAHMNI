@@ -46,6 +46,8 @@
     <string name="offline_part_issuer">هاذي ورقة من %1$s.</string>
     <string name="offline_part_amount">المبلغ %1$s دينار.</string>
     <string name="offline_part_deadline">الأجل الأخير %1$s.</string>
+    <!-- PLACEHOLDER Derja for a native speaker: said instead of the line above when the deadline is before today. -->
+    <string name="offline_part_deadline_passed">الأجل الأخير فات، كان %1$s.</string>
     <string name="offline_warning">قريتها كان على التليفون، وما تأكّدتش منها.</string>
     <string name="offline_cannot_read">ما نجّمش نقرا الورقة من غير إنترنت.</string>
     <string name="issuer_steg">الستاغ</string>
@@ -80,7 +82,13 @@
     <string name="waiting_deleted">مسحت الأوراق.</string>
 
     <!-- Consent before the first upload -->
-    <string name="backend_consent">باش نقرا الورقة، نبعث صورتها لـ Google Gemini. نخبّي الأرقام الحساسة قبل ما نبعث، و ما نخزّنش الصورة. الجملة اللي تسمعها تتبعث لمزوّد الصوت المهيّأ في السيرفر، ويمكن زادة لمزوّد بديل: ElevenLabs، Microsoft Azure، ولا Google Gemini. إذا تحب، نقراها في التليفون برك. تسمحلي نبعث؟</string>
+    <string name="backend_consent">باش نفهم الورقة، نبعث صورتها لخدمة ذكاء اصطناعي من جوجل. قبل ما نبعثها، نغطّي أرقام البطاقة والبنك والبطاقة الوطنية. أما الباقي ممكن الخدمة تقراه. الجواب يتحوّل لصوت بخدمة خارجية، جوجل ولا إلفنلابس. وكي تحكي معايا، صوتك يتبعث لخدمة تعرّف على الكلام، اسمها غروك، ونحنا ما نخزّنوهوش. تحب نكمل؟ اضغط زر الصوت لفوق للموافقة، ولتحت للرفض.</string>
+    <!-- Recorded prompts (placeholder Derja until the clips are recorded) -->
+    <string name="ask_yesno">جاوبني بأيه ولا لا.</string>
+    <string name="commands_help">تنجّم تضغط على عاود باش نعاود، ولا على صوّر ورقة أخرى باش نبدا من جديد.</string>
+    <string name="not_understood">ما فهمتش. عاود من فضلك.</string>
+    <string name="use_keys">استعمل زر الصوت: لفوق آه، ولتحت لا.</string>
+    <string name="mic_permission">باش نسمع صوتك، نحتاج المايكروفون. توّا باش يطلعلك سؤال. اختار الخيار الأول.</string>
     <!-- Share with a trusted person (placeholder Derja, to be corrected) -->
     <string name="share_button">ابعثها لشخص نثق فيه</string>
     <string name="share_button_description">ابعثها لشخص نثق فيه. زر باش نبعث ملخّص الورقة، من غير الصورة.</string>
@@ -90,6 +98,18 @@
     <string name="share_line_issuer">الجهة: %1$s</string>
     <string name="share_line_amount">المبلغ: %1$s</string>
     <string name="share_line_date">التاريخ: %1$s</string>
+    <!-- Deadline reminders (PLACEHOLDER Derja, to be checked by a native speaker) -->
+    <string name="ask_reminder">تحب نفكّرك قبل آخر أجل؟ جاوبني بأيه ولا لا.</string>
+    <string name="notif_permission">باش نفكّرك، نحتاج إذن الإشعارات. توّا باش يطلعلك سؤال. اختار الخيار الأول.</string>
+    <string name="reminder_set">تمام، باش نفكّرك.</string>
+    <string name="reminder_channel">تذكير بالأوراق</string>
+    <string name="reminder_channel_description">تذكير قبل آخر أجل الورقة</string>
+    <!-- On the lock screen: nothing about the paper. -->
+    <string name="reminder_public_text">عندك ورقة تستنى.</string>
+    <!-- After unlocking: issuer and deadline. -->
+    <string name="reminder_title_issuer">ورقة من %1$s</string>
+    <string name="reminder_title">ورقة</string>
+    <string name="reminder_text">الأجل الأخير %1$s. اضغط باش نسمعك الورقة.</string>
     <string name="scan_another">صوّر ورقة أخرى</string>
     <string name="scan_another_description">صوّر ورقة أخرى. زر باش نبدا مسح جديد.</string>
 </resources>

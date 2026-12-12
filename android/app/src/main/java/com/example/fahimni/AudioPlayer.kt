@@ -15,13 +15,16 @@ import java.io.IOException
 
 /**
  * Every fixed message. One key sets the card text, the avatar, the vibration and the sound.
- * [key] matches the recording res/raw/guide_<key>.mp3 (if the file is missing, TTS reads the text).
+ * [key] matches the recording res/raw/guide_<key>.mp3 (if the file is missing, TTS reads the text,
+ * unless [speakIfMissing] is false).
  */
 enum class Guide(
     val key: String,
     @param:StringRes val text: Int,
     val avatar: AvatarState,
     val buzz: Buzz,
+    /** False: if the recording is missing, the text is only shown (never spoken by the phone's TTS). */
+    val speakIfMissing: Boolean = true,
 ) {
     WELCOME("welcome", R.string.welcome, AvatarState.TALK, Buzz.ONE),
     NO_PAPER("no_paper", R.string.scan_no_paper, AvatarState.TALK, Buzz.ONE),
@@ -34,7 +37,18 @@ enum class Guide(
     FAIL("fail", R.string.scan_fail, AvatarState.STOP, Buzz.TWO),
     PERMISSION("permission", R.string.permission_rationale, AvatarState.TALK, Buzz.ONE),
     DENIED("denied", R.string.permission_denied, AvatarState.STOP, Buzz.TWO),
-    MASKED("masked", R.string.sensitive_masked, AvatarState.TALK, Buzz.ONE),  // no recording yet: TTS
+    CONSENT("consent", R.string.backend_consent, AvatarState.TALK, Buzz.ONE),
+    // Recorded prompts. Until the mp3 is in res/raw, the text is shown and the phone vibrates: the phone's
+    // TTS never reads them (speakIfMissing = false).
+    MASKED("masked", R.string.sensitive_masked, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    SENSITIVE_WARNING("sensitive_warning", R.string.sensitive_warning, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),
+    MIC_PERMISSION("mic_permission", R.string.mic_permission, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    USE_KEYS("use_keys", R.string.use_keys, AvatarState.TALK, Buzz.TWO, speakIfMissing = false),
+    ASK_YESNO("ask_yesno", R.string.ask_yesno, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    COMMANDS_HELP("commands_help", R.string.commands_help, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    NOT_UNDERSTOOD("not_understood", R.string.not_understood, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),
+    ASK_REMINDER("ask_reminder", R.string.ask_reminder, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    NOTIF_PERMISSION("notif_permission", R.string.notif_permission, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
 }
 
 /**
@@ -161,7 +175,8 @@ class AudioPlayer(
             source = "recording"
         } else {
             source = if (clip != null) "tts (not loaded)" else "tts"
-            val speech = tts()
+            val mayUseTts = Guide.entries.firstOrNull { it.key == key }?.speakIfMissing ?: true
+            val speech = if (mayUseTts) tts() else null
             if (speech != null) speech.speak(fallbackText, onDone) else nothingPlays = true
         }
         onStart()

@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Cleartext HTTP (a backend on the local network) is allowed in the debug build only. -->
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <!-- Debug build only: fires a reminder one minute later. See DebugReminderReceiver. -->
+        <receiver
+            android:name=".DebugReminderReceiver"
+            android:exported="true" />
+    </application>
 
 </manifest>

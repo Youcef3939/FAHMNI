@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from .config import Settings
+from .pronunciation import PronunciationOverrides
 from .providers import ProviderError, reason_for_status
 from .speech_text import to_speech_text
 
@@ -291,8 +292,10 @@ class TTSService:
         settings: Settings,
         providers: dict[str, TTSProvider] | None = None,
         cache: TTSCache | None = None,
+        pronunciation: PronunciationOverrides | None = None,
     ) -> None:
         self.settings = settings
+        self.pronunciation = pronunciation or PronunciationOverrides()
         self.providers: dict[str, TTSProvider] = providers or {
             "elevenlabs": ElevenLabsTTS(settings),
             "azure": AzureTTS(settings),
@@ -318,8 +321,9 @@ class TTSService:
 
     async def synthesize(self, text: str, provider: TTSProvider) -> tuple[bytes, str]:
         """Speak ``text`` (normalized for speech); on a transient provider error retry once, then use the fallbacks."""
-        # Digits and symbols become Arabic words; the cache and the providers see only this.
-        text = to_speech_text(text)
+        # Pronunciation overrides first (audio only), then digits and symbols become Arabic words.
+        # The cache key and the providers see only this final audio text.
+        text = to_speech_text(self.pronunciation.apply(text))
         chain = self._chain(provider)
         last_error: ProviderError | None = None
         for candidate in chain:

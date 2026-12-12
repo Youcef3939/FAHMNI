@@ -8,7 +8,6 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 TTS_PROVIDERS = ("elevenlabs", "azure", "gemini")
 DEFAULT_ELEVENLABS_VOICE_ID = "GLRyn2pNxpZ4FAjmlY3z"
-DEFAULT_GEMINI_TTS_STYLE = "Speak slowly and clearly in a warm Tunisian Derja accent"
 
 
 @dataclass(frozen=True)
@@ -26,7 +25,7 @@ class Settings:
     elevenlabs_model: str = "eleven_multilingual_v2"
     gemini_tts_model: str = "gemini-2.5-flash-preview-tts"
     gemini_tts_voice: str = "Kore"
-    gemini_tts_style: str = DEFAULT_GEMINI_TTS_STYLE
+    gemini_tts_style: str = ""  # optional spoken-style instruction (GEMINI_TTS_STYLE)
     tts_provider: str = "elevenlabs"
     # Providers tried, in order, when the chosen one keeps failing (TTS_FALLBACK).
     tts_fallback: tuple[str, ...] = ("elevenlabs",)
@@ -76,7 +75,7 @@ class Settings:
             elevenlabs_model=_env("ELEVENLABS_MODEL", "eleven_multilingual_v2"),
             gemini_tts_model=_env("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
             gemini_tts_voice=_env("GEMINI_TTS_VOICE", "Kore"),
-            gemini_tts_style=_env("GEMINI_TTS_STYLE", DEFAULT_GEMINI_TTS_STYLE),
+            gemini_tts_style=_env("GEMINI_TTS_STYLE", ""),
             tts_provider=_env("TTS_PROVIDER", "elevenlabs").lower(),
             tts_fallback=_parse_providers(_env("TTS_FALLBACK", "elevenlabs")),
             tts_cache_dir=_env("TTS_CACHE_DIR", str(BACKEND_DIR / ".tts_cache")),

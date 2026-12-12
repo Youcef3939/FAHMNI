@@ -296,7 +296,12 @@ class MainActivity : ComponentActivity() {
         waitingCount.intValue = waiting.count()
         // Leftovers of an earlier run (a crash, or the app was killed): delete them.
         ioExecutor.execute {
-            cacheDir.listFiles { f -> isLeftoverTempFile(f.name) }?.forEach { it.delete() }
+
+            PaperPreprocessor.initOpenCv()
+            cacheDir.listFiles { f -> f.name.startsWith("paper_") && f.name.endsWith(".jpg") ||
+                f.name.endsWith("_masked.jpg") || f.name.startsWith(VoiceRecorder.FILE_PREFIX) }
+                ?.forEach { it.delete() }
+            waiting.purgeOldRecords()
         }
         rememberOpenRequest(intent)
         setContent {

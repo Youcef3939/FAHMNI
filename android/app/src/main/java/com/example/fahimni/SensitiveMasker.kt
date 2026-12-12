@@ -255,7 +255,9 @@ object SensitiveDetector {
  * The original photo is never changed and never meant to be uploaded: only the masked copy is.
  * Values are never logged.
  */
-class SensitiveMasker {
+class SensitiveMasker(
+    private val preprocessor: PaperPreprocessor? = null,
+) {
 
     /** [maskedFile] is the JPEG to upload. [findings] hold the real values: keep them in memory only. */
     class Result(val maskedFile: File, val findings: List<Finding>) {
@@ -267,7 +269,16 @@ class SensitiveMasker {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         var bitmap: Bitmap? = null
         try {
-            bitmap = decodeUpright(photo) ?: return null
+            val decoded = decodeUpright(photo) ?: return null
+            // Crop, deskew, orient, and enhance on-device before OCR masking and upload.
+            val activePreprocessor = preprocessor ?: PaperPreprocessor(debugDir = output.parentFile)
+            val preprocessed = activePreprocessor.process(decoded)
+            if (preprocessed !== decoded) decoded.recycle()
+            bitmap = if (preprocessed.isMutable) {
+                preprocessed
+            } else {
+                preprocessed.copy(Bitmap.Config.ARGB_8888, true).also { preprocessed.recycle() }
+            }
             val text = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
             val findings = SensitiveDetector.find(toLines(text))
 
@@ -337,7 +348,7 @@ class SensitiveMasker {
     private companion object {
         const val TAG = "SensitiveMasker"
         const val MAX_SIDE_PX = 3000
-        const val JPEG_QUALITY = 92
+        const val JPEG_QUALITY = PaperPreprocessor.JPEG_QUALITY
         const val PAD_MIN_PX = 4          // black boxes are a little bigger than the text
         const val PAD_FRACTION = 0.2f     // ... by 20% of the text height
     }

@@ -61,6 +61,9 @@ class BackendClient {
 
     private fun request(path: String) = Request.Builder().url("$baseUrl$path")
 
+    /** False when BACKEND_URL is not set: nothing can be sent, so the app does not even record. */
+    val configured: Boolean get() = baseUrl.isNotEmpty()
+
     /**
      * GET /health, 2 seconds at most. True only on HTTP 200: "the backend can be reached".
      * Blocking: call it from a background thread.
@@ -119,6 +122,31 @@ class BackendClient {
             val bytes = response.body?.bytes() ?: ByteArray(0)
             if (bytes.isEmpty()) throw BackendException(response.code, "empty_audio")
             bytes
+        }
+    }
+
+    /**
+     * POST /intent with a short recording (audio/mp4). Same headers as /analyze: X-App-Key and
+     * X-Consent-To-Process. Returns what the user said; silence and unknown words are [VoiceIntent.UNKNOWN].
+     * Throws BackendException on a network or server error. The caller deletes the file after this call.
+     * Logs: status and timing only. The transcript in the answer is never read, never logged.
+     */
+    fun intent(recording: File): VoiceIntent {
+        val request = request("/intent")
+            .header("X-App-Key", BuildConfig.APP_KEY)
+            .header("X-Consent-To-Process", "true")
+            .post(recording.asRequestBody(VoiceRecorder.MIME_TYPE.toMediaType()))
+            .build()
+        return try {
+            call("intent", request) { response ->
+                val json = JSONObject(response.body?.string() ?: throw BackendException(response.code, "empty_body"))
+                VoiceIntent.fromWire(json.text("intent"))  // only the intent: the transcript field is ignored
+            }
+        } catch (e: BackendException) {
+            throw e
+        } catch (e: Exception) {  // an answer we cannot parse
+            Log.d(TAG, "intent bad answer: ${e.javaClass.simpleName}")
+            throw BackendException(0, "bad_answer")
         }
     }
 

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,8 +26,11 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,13 +71,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -137,6 +144,19 @@ class MainActivity : ComponentActivity() {
     private var shareText: String? = null
     private val shareReady = mutableStateOf(false)
 
+    // Voice answers (yes/no, commands). Everything here is UI-thread only unless said otherwise.
+    private val voice by lazy { VoiceRecorder(this) }
+    private val beeper = Beeper()
+    private val voiceExecutor = Executors.newSingleThreadExecutor()  // /intent calls
+    private var voiceToken = 0                    // changes to cancel any listening that is in progress
+    private var commandsHelpPlayed = false        // guide_commands_help is played once per app session
+    private var micContinuation: ((Boolean) -> Unit)? = null  // what to do when the microphone dialog is answered
+    /** False once the backend cannot be reached or consent was declined: no recording is ever sent then. */
+    @Volatile private var voiceOnline = true
+    private val micLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onMicResult(granted)
+    }
+
     // Offline mode.
     private lateinit var network: NetworkMonitor
     private lateinit var waiting: WaitingPapers
@@ -199,7 +219,8 @@ class MainActivity : ComponentActivity() {
         // Leftovers of an earlier run (a crash, or the app was killed): delete them.
         ioExecutor.execute {
             cacheDir.listFiles { f -> f.name.startsWith("paper_") && f.name.endsWith(".jpg") ||
-                f.name.endsWith("_masked.jpg") }?.forEach { it.delete() }
+                f.name.endsWith("_masked.jpg") || f.name.startsWith(VoiceRecorder.FILE_PREFIX) }
+                ?.forEach { it.delete() }
         }
         setContent {
             FahimniTheme {
@@ -239,6 +260,7 @@ class MainActivity : ComponentActivity() {
         ioExecutor.shutdown()
         queueExecutor.shutdown()
         ttsExecutor.shutdown()
+        voiceExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -246,10 +268,7 @@ class MainActivity : ComponentActivity() {
     private fun announce(guide: Guide, onDone: (() -> Unit)? = null) {
         val decidedAt = SystemClock.elapsedRealtime()
         val text = getString(guide.text)
-        val isScanGuidance = guide != Guide.CAPTURED && guide != Guide.PERMISSION &&
-            guide != Guide.DENIED && guide != Guide.MASKED && guide != Guide.CONSENT &&
-            guide != Guide.ASK_YESNO && guide != Guide.COMMANDS_HELP && guide != Guide.NOT_UNDERSTOOD
-        if (isScanGuidance) lastGuidance = guide
+        if (guide !in NOT_SCAN_GUIDANCE) lastGuidance = guide
         val wait = when {
             guide == Guide.PERMISSION || guide == Guide.DENIED -> ScanConfig.PREPARE_WAIT_MS
             prepareWaitsLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0 -> ScanConfig.PREPARE_WAIT_MS
@@ -343,22 +362,56 @@ class MainActivity : ComponentActivity() {
                 canShare = flow.value == Flow.DONE && shareReady.value,
                 onShare = ::requestShare,
                 cameraEpoch = cameraEpoch.intValue,
-                onScanAnother = { startScanning(announceNoPaper = true) },
+                onScanAnother = ::scanAnotherAction,
                 onRead = ::requestRead,
                 onDelete = ::requestDelete,
                 onYes = ::confirmYes,
                 onNo = ::confirmNo,
-                onRepeat = {
-                    // Always enabled. announce() stops any sound first, then plays the new one.
-                    when (flow.value) {
-                        Flow.SCANNING -> lastGuidance?.let { announce(it) } ?: vibrate(context)
-                        Flow.ANSWER, Flow.DONE ->
-                            if (answerSentences.isNotEmpty()) replayAnswer() else vibrate(context)  // no network
-                        else -> vibrate(context)  // CAPTURED, MASKING, UPLOADING: nothing to repeat yet
-                    }
-                },
+                onRepeat = ::repeatAction,
             )
         }
+    }
+
+    /** Repeat: the button, the top half of the answer screen, volume up and the voice command. */
+    private fun repeatAction() {
+        // Always enabled. announce() stops any sound first, then plays the new one.
+        when (flow.value) {
+            Flow.SCANNING -> lastGuidance?.let { announce(it) } ?: vibrate(this)
+            Flow.ANSWER, Flow.DONE ->
+                if (answerSentences.isNotEmpty()) replayAnswer() else vibrate(this)  // no network
+            else -> vibrate(this)  // CAPTURED, MASKING, UPLOADING: nothing to repeat yet
+        }
+    }
+
+    /** Scan another paper: the button, the bottom half of the answer screen, volume down and the voice command. */
+    private fun scanAnotherAction() {
+        if (flow.value == Flow.SCANNING) vibrate(this)  // already scanning
+        else startScanning(announceNoPaper = true)
+    }
+
+    // ---- Volume keys -----------------------------------------------------------------------------
+    // Up = repeat (yes while a question is waiting). Down = scan another (no while a question is waiting).
+    // The keys are used by the app, so they do not change the volume.
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.onKeyDown(keyCode, event)
+        }
+        if (event.repeatCount == 0) {  // a held key counts once
+            vibrate(this, Buzz.ONE)
+            val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+            when {
+                pendingConfirm.value != null -> if (up) confirmYes() else confirmNo()
+                up -> repeatAction()
+                else -> scanAnotherAction()
+            }
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     @Composable
@@ -563,8 +616,9 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Answer mode, same screen: the camera is closed and the preview hidden. A large avatar (THINK while
-     * waiting, TALK while speaking), the message card, and Repeat and "scan another paper". Only while a
-     * question is waiting (consent, save) are yes / no shown instead of them.
+     * waiting, TALK while speaking) and the message card. The screen is two big tap zones: the top half
+     * repeats, the bottom half scans another paper. While a question is waiting (consent, save, ...) the
+     * zones are replaced by the yes / no buttons.
      */
     @Composable
     private fun AnswerScreen(
@@ -577,6 +631,7 @@ class MainActivity : ComponentActivity() {
         onYes: () -> Unit,
         onNo: () -> Unit,
     ) {
+        val avatarState = message?.avatar ?: AvatarState.THINK
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -586,14 +641,11 @@ class MainActivity : ComponentActivity() {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                FahimniAvatar(
-                    state = message?.avatar ?: AvatarState.THINK,
-                    modifier = Modifier.size(220.dp),
-                )
-            }
-            if (message != null) MessageCard(message.text, 0)
             if (confirm != null) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    FahimniAvatar(state = avatarState, modifier = Modifier.size(220.dp))
+                }
+                if (message != null) MessageCard(message.text, 0)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FahimniButton(
                         label = stringResource(R.string.answer_yes),
@@ -610,34 +662,79 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.weight(1f),
                     )
                 }
-            } else {
-                // Only once the answer has been said, and only if there is a summary to share.
-                if (canShare) {
-                    FahimniButton(
-                        label = stringResource(R.string.share_button),
-                        description = stringResource(R.string.share_button_description),
-                        icon = Icons.Default.Share,
-                        onClick = onShare,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FahimniButton(
-                        label = stringResource(R.string.repeat),
-                        description = stringResource(R.string.repeat_description),
-                        icon = Icons.Default.Refresh,
-                        onClick = onRepeat,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FahimniButton(
-                        label = stringResource(R.string.scan_another),
-                        description = stringResource(R.string.scan_another_description),
-                        icon = Icons.Default.Add,
-                        onClick = onScanAnother,
-                        modifier = Modifier.weight(1f),
-                    )
+                return@Column
+            }
+            // Top half: repeat.
+            TapZone(
+                description = stringResource(R.string.repeat_description),
+                onClick = onRepeat,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        FahimniAvatar(state = avatarState, modifier = Modifier.size(160.dp))
+                    }
+                    if (message != null) MessageCard(message.text, 0)
+                    ZoneLabel(Icons.Default.Refresh, stringResource(R.string.repeat))
                 }
             }
+            // Bottom half: scan another paper. The share button (only once there is a summary) sits on top of it.
+            TapZone(
+                description = stringResource(R.string.scan_another_description),
+                onClick = { vibrate(this@MainActivity); onScanAnother() },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ZoneLabel(Icons.Default.Add, stringResource(R.string.scan_another))
+                    if (canShare) {
+                        FahimniButton(
+                            label = stringResource(R.string.share_button),
+                            description = stringResource(R.string.share_button_description),
+                            icon = Icons.Default.Share,
+                            onClick = onShare,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** A big tap target: bordered, one action, read as one button by TalkBack. */
+    @Composable
+    private fun TapZone(
+        description: String,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier,
+        content: @Composable BoxScope.() -> Unit,
+    ) {
+        val shape = RoundedCornerShape(24.dp)
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .border(3.dp, MaterialTheme.colorScheme.outline, shape)
+                .clickable(onClick = onClick)
+                .semantics {
+                    contentDescription = description
+                    role = Role.Button
+                },
+            content = content,
+        )
+    }
+
+    @Composable
+    private fun ZoneLabel(icon: ImageVector, label: String) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+            Text(text = label, style = MaterialTheme.typography.headlineSmall)
         }
     }
 
@@ -795,6 +892,7 @@ class MainActivity : ComponentActivity() {
             val reachable = backend.health()
             runOnUiThread {
                 if (session != scanSession) return@runOnUiThread
+                voiceOnline = reachable  // no backend: no voice (the buttons and the volume keys still work)
                 if (!reachable) {
                     logPath("offline", "backend_unreachable")
                     answerOnDevice(maskedFile, session)
@@ -817,7 +915,10 @@ class MainActivity : ComponentActivity() {
         pendingUpload = maskedFile
         // The recording guide_consent, through the sound queue. Yes / no appear when it has ended.
         announceQueued(Guide.CONSENT, session) {
-            runOnUiThread { if (session == scanSession) pendingConfirm.value = Confirm.CONSENT }
+            runOnUiThread {
+                if (session != scanSession) return@runOnUiThread
+                pendingConfirm.value = Confirm.CONSENT  // answered by the buttons and volume keys only: no recording
+            }
         }
     }
 
@@ -871,7 +972,7 @@ class MainActivity : ComponentActivity() {
     private fun answerOnline(message: String, fields: AnswerFields?, session: Int) {
         if (!goTo(Flow.ANSWER)) return
         setShareSummary(fields, message)
-        speakSentences(message, session) { enterDone(askToSave = false) }
+        speakSentences(message, session) { runOnUiThread { if (session == scanSession) enterDone(askToSave = false) } }
     }
 
     /** No connection, or no consent: read the masked photo on the phone and say what was found. */
@@ -952,7 +1053,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Repeat: the cached audio again. No network call. */
-    private fun replayAnswer() {
+    private fun replayAnswer(onFinished: (() -> Unit)? = null) {
         val sentences = answerSentences
         val cache = answerAudio
         val session = scanSession
@@ -960,7 +1061,8 @@ class MainActivity : ComponentActivity() {
         clearSpeechQueue()  // Repeat takes over the audio
         vibrate(this)
         fun next(i: Int) {
-            if (session != scanSession || seq != speechSeq || i >= sentences.size) return
+            if (session != scanSession || seq != speechSeq) return
+            if (i >= sentences.size) { onFinished?.let { runOnUiThread(it) }; return }
             showSentence(sentences[i])
             playSentence(sentences[i], cache[i]) { next(i + 1) }
         }
@@ -1068,7 +1170,7 @@ class MainActivity : ComponentActivity() {
             askToSave()  // the masked copy stays until the answer: saved (encrypted) or deleted
         } else {
             deleteMaskedCopy()
-            processWaiting()
+            startCommandMode(scanSession)  // listens, then sends the waiting papers (processWaiting)
         }
     }
 
@@ -1092,7 +1194,7 @@ class MainActivity : ComponentActivity() {
 
     private fun askToSave() {
         pendingConfirm.value = Confirm.SAVE
-        announceText(getString(R.string.save_question), AvatarState.TALK)
+        askByVoice(Confirm.SAVE)
     }
 
     /** Yes: the MASKED photo is encrypted into private storage. The clear copies are then deleted. */
@@ -1161,7 +1263,7 @@ class MainActivity : ComponentActivity() {
     /** "Read my numbers": warn first, then wait for the user to tap yes. */
     private fun requestRead() {
         pendingConfirm.value = Confirm.READ
-        announceText(getString(R.string.sensitive_warning), AvatarState.STOP)
+        askByVoice(Confirm.READ)
     }
 
     /** "Delete the waiting papers": ask first. Available at any time while papers are waiting. */
@@ -1169,7 +1271,7 @@ class MainActivity : ComponentActivity() {
     private fun requestShare() {
         if (shareText == null) return
         pendingConfirm.value = Confirm.SHARE
-        announceText(getString(R.string.share_question), AvatarState.TALK)
+        askByVoice(Confirm.SHARE)
     }
 
     /** The summary is made of the answer only: type, issuer, amount, date, then the message. */
@@ -1202,12 +1304,13 @@ class MainActivity : ComponentActivity() {
 
     private fun requestDelete() {
         pendingConfirm.value = Confirm.DELETE
-        announceText(getString(R.string.delete_question), AvatarState.TALK)
+        askByVoice(Confirm.DELETE)
     }
 
     private fun confirmYes() {
         val question = pendingConfirm.value
         pendingConfirm.value = null
+        stopVoiceAndAudio()  // an answer by button or key ends the question prompt and the listening
         when (question) {
             Confirm.READ -> readNumbers()
             Confirm.SAVE -> saveForLater()
@@ -1225,13 +1328,13 @@ class MainActivity : ComponentActivity() {
         val question = pendingConfirm.value
         pendingConfirm.value = null
         vibrate(this)
-        audio.stop()
-        clearSpeechQueue()
+        stopVoiceAndAudio()
         if (question == Confirm.SAVE) deleteMaskedCopy()  // not saved: nothing is kept
         // No consent: nothing is sent. The photo is read on the phone only.
         if (question == Confirm.CONSENT) {
             pendingUpload?.let {
                 logPath("declined")
+                voiceOnline = false  // no consent to process: nothing else is sent, not even a recording
                 answerOnDevice(it, scanSession)
             }
         }
@@ -1250,7 +1353,7 @@ class MainActivity : ComponentActivity() {
     /** Forget the previous run: values, cached answer, open question. Late results are dropped. */
     private fun clearSensitive() {
         scanSession++
-        clearSpeechQueue()
+        stopVoiceAndAudio()
         deleteMaskedCopy()
         pendingUpload = null
         answerSentences = emptyList()
@@ -1279,7 +1382,190 @@ class MainActivity : ComponentActivity() {
         audio.play(null, text)
     }
 
+    // ---- Voice answers ------------------------------------------------------------------------------
+
+    /** Cancels any listening (and deletes its recording), and stops the sound queue. */
+    private fun stopVoiceAndAudio() {
+        voiceToken++
+        voice.cancel()
+        micContinuation = null
+        audio.stop()
+        clearSpeechQueue()
+    }
+
+    private fun micGranted() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Voice needs the backend, a reachable connection and the user's consent to process. The app must be on
+     * screen. The consent question itself is never answered by voice (see [listenYesNo]).
+     */
+    private fun voiceUsable() = visible && backend.configured && voiceOnline && hasConsent()
+
+    /** Plays [question]'s prompt (a recording where there is one), then calls [onDone] on the UI thread. */
+    private fun playQuestion(question: Confirm, onDone: () -> Unit) {
+        val done = { runOnUiThread(onDone) }
+        when (question) {
+            Confirm.READ -> announce(Guide.SENSITIVE_WARNING, done)
+            Confirm.CONSENT -> announce(Guide.CONSENT, done)
+            Confirm.SAVE -> announceText(getString(R.string.save_question), AvatarState.TALK, done)
+            Confirm.DELETE -> announceText(getString(R.string.delete_question), AvatarState.TALK, done)
+            Confirm.SHARE -> announceText(getString(R.string.share_question), AvatarState.TALK, done)
+        }
+    }
+
+    /** Asks [question] (buttons and keys are active at once), then listens for the answer. */
+    private fun askByVoice(question: Confirm) {
+        val session = scanSession
+        playQuestion(question) { listenYesNo(question, session) }
+    }
+
+    /**
+     * ASK_YESNO, a beep, then about 4 seconds of recording sent to /intent. Only a clear yes or no answers.
+     * Silence or anything else: NOT_UNDERSTOOD and ask again; after two failures the app waits for the volume
+     * keys (USE_KEYS says so). If voice cannot be used at all (no microphone permission, no backend, an error) nothing is said.
+     */
+    private fun listenYesNo(question: Confirm, session: Int, failures: Int = 0) {
+        fun stillAsking() = session == scanSession && pendingConfirm.value == question
+        // Consent: no recording is made or sent before the user has agreed. Buttons and volume keys only.
+        if (question == Confirm.CONSENT || !stillAsking() || !voiceUsable()) return
+        withMic(session) {
+            listenOnce(session, Guide.ASK_YESNO) { heard ->
+                if (!stillAsking() || heard == null) return@listenOnce
+                when (yesNoStep(heard, failures)) {
+                    YesNoStep.YES -> confirmYes()
+                    YesNoStep.NO -> confirmNo()
+                    YesNoStep.REPLAY -> playQuestion(question) { listenYesNo(question, session, failures) }
+                    YesNoStep.ASK_AGAIN -> announceQueued(Guide.NOT_UNDERSTOOD, session) {
+                        runOnUiThread { listenYesNo(question, session, failures + 1) }
+                    }
+                    YesNoStep.WAIT_FOR_KEYS -> announce(Guide.USE_KEYS)
+                }
+            }
+        }
+    }
+
+    /**
+     * After the answer is read: COMMANDS_HELP (once per session), then one listening. When it is over, the waiting
+     * papers are sent. Without voice, the waiting papers are sent at once.
+     */
+    private fun startCommandMode(session: Int) {
+        if (!voiceUsable() || !micGranted() && prefs.getBoolean(KEY_MIC_REFUSED, false)) {
+            processWaiting()
+            return
+        }
+        if (commandsHelpPlayed) {
+            listenCommand(session)
+        } else {
+            commandsHelpPlayed = true
+            announceQueued(Guide.COMMANDS_HELP, session) { runOnUiThread { listenCommand(session) } }
+        }
+    }
+
+    private fun listenCommand(session: Int) {
+        fun stillHere() = session == scanSession && flow.value == Flow.DONE
+        fun finish() { if (stillHere()) processWaiting() }
+        if (!stillHere()) return
+        if (!voiceUsable()) { finish(); return }
+        withMic(session, onUnavailable = { finish() }) {
+            listenOnce(session, prompt = null) { heard ->
+                if (!stillHere()) return@listenOnce
+                if (heard == null) { finish(); return@listenOnce }
+                when (commandFor(heard, sensitive.value.isNotEmpty())) {
+                    VoiceCommand.REPEAT -> replayAnswer { listenCommand(session) }
+                    VoiceCommand.SCAN_ANOTHER -> scanAnotherAction()
+                    VoiceCommand.READ_NUMBERS -> requestRead()
+                    VoiceCommand.STOP -> {
+                        stopVoiceAndAudio()
+                        speechSeq++  // a replay that was running is over
+                        vibrate(this)
+                    }
+                    VoiceCommand.NOT_UNDERSTOOD ->
+                        announceQueued(Guide.NOT_UNDERSTOOD, session) { runOnUiThread { finish() } }
+                    VoiceCommand.IGNORE -> { vibrate(this); finish() }
+                }
+            }
+        }
+    }
+
+    /**
+     * One listening: [prompt] (if any) and a beep go through the sound queue, then the recording. [onResult]
+     * gets what was said, or null if voice could not be used (the buttons and keys remain).
+     * The recording is deleted right after the /intent call, or at once if the listening is cancelled.
+     */
+    private fun listenOnce(session: Int, prompt: Guide?, onResult: (VoiceIntent?) -> Unit) {
+        val token = ++voiceToken
+        fun alive() = token == voiceToken && session == scanSession
+        enqueueSound(session) { done ->
+            fun beepAndRecord() {
+                if (!alive()) { done(); return }
+                beeper.beep {
+                    if (!alive()) { done(); return@beep }
+                    voice.record(VoiceConfig.RECORD_MS) { file ->
+                        done()  // the sound queue is free while the recording is being sent
+                        if (file == null) {
+                            if (alive()) onResult(null)
+                        } else {
+                            sendRecording(file) { heard -> if (alive()) onResult(heard) }
+                        }
+                    }
+                }
+            }
+            if (prompt == null) beepAndRecord() else announce(prompt) { runOnUiThread { beepAndRecord() } }
+        }
+    }
+
+    /** POST /intent, then delete the recording whatever happened. [onResult] runs on the UI thread. */
+    private fun sendRecording(file: File, onResult: (VoiceIntent?) -> Unit) {
+        voiceExecutor.execute {
+            val heard = try {
+                backend.intent(file)
+            } catch (_: BackendException) {
+                null
+            } finally {
+                file.delete()
+            }
+            runOnUiThread { onResult(heard) }
+        }
+    }
+
+    /**
+     * Runs [proceed] when the microphone may be used. The first time, MIC_PERMISSION is played before the system
+     * dialog. If it was refused, nothing is said and [onUnavailable] runs: the volume keys and tap zones remain.
+     */
+    private fun withMic(session: Int, onUnavailable: () -> Unit = {}, proceed: () -> Unit) {
+        when {
+            micGranted() -> proceed()
+            prefs.getBoolean(KEY_MIC_REFUSED, false) -> onUnavailable()
+            else -> {
+                val token = voiceToken
+                fun current() = token == voiceToken && session == scanSession
+                micContinuation = { granted -> if (granted && current()) proceed() else onUnavailable() }
+                announce(Guide.MIC_PERMISSION) {
+                    runOnUiThread {
+                        if (current()) micLauncher.launch(Manifest.permission.RECORD_AUDIO) else micContinuation = null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onMicResult(granted: Boolean) {
+        val next = micContinuation
+        micContinuation = null
+        // Refused: not asked again, the volume keys and tap zones remain (nothing is said).
+        if (!granted) prefs.edit().putBoolean(KEY_MIC_REFUSED, true).apply()
+        next?.invoke(granted)
+    }
+
     private companion object {
+        /** Messages that are not scan guidance: Repeat never replays them while scanning. */
+        val NOT_SCAN_GUIDANCE = setOf(
+            Guide.CAPTURED, Guide.PERMISSION, Guide.DENIED, Guide.MASKED, Guide.CONSENT, Guide.ASK_YESNO,
+            Guide.COMMANDS_HELP, Guide.NOT_UNDERSTOOD, Guide.SENSITIVE_WARNING, Guide.MIC_PERMISSION,
+            Guide.USE_KEYS,
+        )
+        const val KEY_MIC_REFUSED = "mic_refused"
         const val TAG = "MainActivity"
         const val FLOW = "Flow"
         const val MAX_CHUNK_CHARS = 400

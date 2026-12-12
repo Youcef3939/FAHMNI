@@ -15,7 +15,8 @@ import java.io.IOException
 
 /**
  * Every fixed message. One key sets the card text, the avatar, the vibration and the sound.
- * [key] matches the recording res/raw/guide_<key>.mp3 (if the file is missing, TTS reads the text).
+ * [key] matches the recording res/raw/guide_<key>.mp3 (if the file is missing, TTS reads the text,
+ * unless [speakIfMissing] is false).
  */
 enum class Guide(
     val key: String,
@@ -36,9 +37,13 @@ enum class Guide(
     FAIL("fail", R.string.scan_fail, AvatarState.STOP, Buzz.TWO),
     PERMISSION("permission", R.string.permission_rationale, AvatarState.TALK, Buzz.ONE),
     DENIED("denied", R.string.permission_denied, AvatarState.STOP, Buzz.TWO),
-    MASKED("masked", R.string.sensitive_masked, AvatarState.TALK, Buzz.ONE),  // no recording yet: TTS
     CONSENT("consent", R.string.backend_consent, AvatarState.TALK, Buzz.ONE),
-    // Recorded prompts. Until the mp3 is in res/raw, the placeholder text is shown and nothing is spoken.
+    // Recorded prompts. Until the mp3 is in res/raw, the text is shown and the phone vibrates: the phone's
+    // TTS never reads them (speakIfMissing = false).
+    MASKED("masked", R.string.sensitive_masked, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    SENSITIVE_WARNING("sensitive_warning", R.string.sensitive_warning, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),
+    MIC_PERMISSION("mic_permission", R.string.mic_permission, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
+    USE_KEYS("use_keys", R.string.use_keys, AvatarState.TALK, Buzz.TWO, speakIfMissing = false),
     ASK_YESNO("ask_yesno", R.string.ask_yesno, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
     COMMANDS_HELP("commands_help", R.string.commands_help, AvatarState.TALK, Buzz.ONE, speakIfMissing = false),
     NOT_UNDERSTOOD("not_understood", R.string.not_understood, AvatarState.STOP, Buzz.TWO, speakIfMissing = false),

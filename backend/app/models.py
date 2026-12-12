@@ -1,9 +1,9 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 # pyrefly: ignore[missing-import]
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 RetakeReason = Literal["too_dark", "blurry", "cut_off", "numbers_not_clear", "not_a_paper"]
@@ -83,6 +83,8 @@ class AnalyzeResponse(BaseModel):
     message: str
     fields: DocumentFields | None = None
     checklist: list[str] = Field(default_factory=list)
+    # The verified steps of the matched procedure (empty when none), for POST /ask.
+    steps: list[str] = Field(default_factory=list)
     sources: list[ProcedureSource] = Field(default_factory=list)
     confidence: float
 
@@ -90,6 +92,41 @@ class AnalyzeResponse(BaseModel):
 class TTSRequest(BaseModel):
     text: str
     provider: str | None = None
+
+
+_AskText = Annotated[str, Field(max_length=600)]
+
+
+class AskFields(BaseModel):
+    """What the app kept about one paper; every value is optional."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    type: _AskText | None = None
+    issuer: _AskText | None = None
+    amount: _AskText | None = None
+    deadline: _AskText | None = None
+    recap: _AskText | None = None
+
+
+class AskRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    question: str = Field(min_length=1, max_length=200)
+    fields: AskFields
+    steps: list[_AskText] = Field(default_factory=list, max_length=8)
+
+
+class AskAnswer(BaseModel):
+    """What the model returns, before the answer is checked."""
+
+    answer: str
+    grounded: bool
+
+
+class AskResponse(BaseModel):
+    answer: str = Field(max_length=400)
+    grounded: bool
 
 
 class IntentName(str, Enum):
@@ -104,6 +141,12 @@ class IntentName(str, Enum):
     NO = "no"
     SCAN_ANOTHER = "scan_another"
     READ_NUMBERS = "read_numbers"
+    SHARE = "share"
+    MY_PAPERS = "my_papers"
+    NEXT_DEADLINE = "next_deadline"
+    TOTAL_DUE = "total_due"
+    ASK_ISSUER = "ask_issuer"
+    DELETE_ALL = "delete_all"
     UNKNOWN = "unknown"  # nothing or several intents matched: the app must confirm
 
 
@@ -112,6 +155,8 @@ class IntentResponse(BaseModel):
     intent: IntentName | None = None
     confidence: float
     needs_confirmation: bool
+    # True when "yes" was said together with the command in ``intent``.
+    affirmed: bool = False
 
 
 class SavedPaper(BaseModel):

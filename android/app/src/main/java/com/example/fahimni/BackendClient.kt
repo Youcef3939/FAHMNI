@@ -14,13 +14,22 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Document type, issuer, amount and date from the answer's "fields" (each may be missing). */
-class AnswerFields(val type: String?, val issuer: String?, val amount: String?, val date: String?)
+/** Document type, issuer, amount, deadline and date from the answer's "fields" (each may be missing). */
+class AnswerFields(
+    val type: String?, val issuer: String?, val amount: String?, val deadline: String?, val date: String?,
+)
+
+/** The answer of /ask. toString() never shows it. */
+class AskAnswer(val answer: String, val grounded: Boolean) {
+    override fun toString() = "AskAnswer(grounded=$grounded)"
+}
 
 /** What the app does with the answer of /analyze. */
 sealed interface OnlineOutcome {
     /** outcome "answered" or "read_only": [message] is spoken. */
-    class Answer(val message: String, val fields: AnswerFields? = null) : OnlineOutcome
+    class Answer(
+        val message: String, val fields: AnswerFields? = null, val checklist: List<String> = emptyList(),
+    ) : OnlineOutcome
 
     /** outcome "retake": [reason] is too_dark, blurry, cut_off, numbers_not_clear or not_a_paper. */
     class Retake(val reason: String?, val message: String?) : OnlineOutcome
@@ -99,7 +108,8 @@ class BackendClient {
                 logAnalyze(json)
                 when (json.text("outcome")) {
                     "answered", "read_only" ->
-                        json.text("message")?.let { OnlineOutcome.Answer(it, answerFields(json)) } ?: OnlineOutcome.Failed
+                        json.text("message")?.let { OnlineOutcome.Answer(it, answerFields(json), checklist(json)) }
+                            ?: OnlineOutcome.Failed
                     "retake" -> OnlineOutcome.Retake(json.text("reason"), json.text("message"))
                     else -> OnlineOutcome.Failed
                 }
@@ -127,11 +137,12 @@ class BackendClient {
 
     /**
      * POST /intent with a short recording (audio/mp4). Same headers as /analyze: X-App-Key and
-     * X-Consent-To-Process. Returns what the user said; silence and unknown words are [VoiceIntent.UNKNOWN].
+     * X-Consent-To-Process. Returns what the user said (intent and transcript, never logged); silence and
+     * unknown words are [VoiceIntent.UNKNOWN], and silence has an empty transcript.
      * Throws BackendException on a network or server error. The caller deletes the file after this call.
-     * Logs: status and timing only. The transcript in the answer is never read, never logged.
+     * Logs: status and timing only.
      */
-    fun intent(recording: File): VoiceIntent {
+    fun intent(recording: File): Heard {
         val request = request("/intent")
             .header("X-App-Key", BuildConfig.APP_KEY)
             .header("X-Consent-To-Process", "true")
@@ -140,12 +151,50 @@ class BackendClient {
         return try {
             call("intent", request) { response ->
                 val json = JSONObject(response.body?.string() ?: throw BackendException(response.code, "empty_body"))
-                VoiceIntent.fromWire(json.text("intent"))  // only the intent: the transcript field is ignored
+                Heard(VoiceIntent.fromWire(json.text("intent")), json.text("transcript").orEmpty().trim())
             }
         } catch (e: BackendException) {
             throw e
         } catch (e: Exception) {  // an answer we cannot parse
             Log.d(TAG, "intent bad answer: ${e.javaClass.simpleName}")
+            throw BackendException(0, "bad_answer")
+        }
+    }
+
+    /**
+     * POST /ask: a free question about the paper. [request] is already cleaned of sensitive numbers.
+     * Throws BackendException if it fails. Logs: status and timing only, never the question or the answer.
+     */
+    fun ask(request: AskRequest): AskAnswer {
+        fun orNull(value: String?): Any = value ?: JSONObject.NULL
+        val fields = JSONObject()
+            .put("type", orNull(request.type))
+            .put("issuer", orNull(request.issuer))
+            .put("amount", orNull(request.amount))
+            .put("deadline", orNull(request.deadline))
+            .put("recap", request.recap)
+        val body = JSONObject()
+            .put("question", request.question)
+            .put("fields", fields)
+            .put("steps", JSONArray(request.steps))
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+        val post = request("/ask")
+            .header("X-App-Key", BuildConfig.APP_KEY)
+            .header("X-Consent-To-Process", "true")
+            .post(body)
+            .build()
+        return try {
+            call("ask", post) { response ->
+                val json = JSONObject(response.body?.string() ?: throw BackendException(response.code, "empty_body"))
+                val answer = json.text("answer")?.trim().orEmpty()
+                if (answer.isEmpty()) throw BackendException(response.code, "empty_answer")
+                AskAnswer(answer, json.optBoolean("grounded", false))
+            }
+        } catch (e: BackendException) {
+            throw e
+        } catch (e: Exception) {  // an answer we cannot parse
+            Log.d(TAG, "ask bad answer: ${e.javaClass.simpleName}")
             throw BackendException(0, "bad_answer")
         }
     }
@@ -161,7 +210,12 @@ class BackendClient {
         Log.d(TAG, "analyze outcome=${json.text("outcome")} reason=${json.text("reason")} fields=$filled")
     }
 
-    /** The few fields the shared summary uses. Values stay in memory, never logged. */
+    private fun checklist(json: JSONObject): List<String> {
+        val items = json.optJSONArray("checklist") ?: return emptyList()
+        return (0 until items.length()).mapNotNull { items.optString(it).trim().takeIf(String::isNotEmpty) }
+    }
+
+    /** The fields used for questions and for the summary. Values stay in memory, never logged. */
     private fun answerFields(json: JSONObject): AnswerFields? {
         val f = json.optJSONObject("fields") ?: return null
         fun pick(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
@@ -171,7 +225,8 @@ class BackendClient {
             type = pick("document_type", "doc_type", "type"),
             issuer = pick("issuer", "organization", "sender"),
             amount = pick("amount", "amount_due", "total"),
-            date = pick("date", "deadline", "due_date"),
+            deadline = pick("deadline", "due_date"),
+            date = pick("date"),
         )
     }
 

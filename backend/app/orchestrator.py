@@ -7,6 +7,7 @@ from .config import Settings
 from .derja import (
     MEDICAL_MESSAGE,
     GENERIC_BILL_STEPS,
+    LETTER_NOTICE,
     OVERDUE_NOTICE,
     RETAKE_MESSAGES,
     UNSUPPORTED_MESSAGE,
@@ -38,6 +39,8 @@ from .providers import ProviderError, TranscriptionProvider, VisionProvider
 TOOL_NAMES = ("capture", "read", "classify", "verify", "explain", "save_find")
 MAX_LABEL_CHARS = 80
 MAX_CHECKLIST_ITEMS = 6
+# Papers that are not bills: read with whatever they state, even without an amount or a date.
+LETTER_TYPES = frozenset({"administrative_letter", "bank_letter", "court_document", "tax_notice"})
 # Africa/Tunis is UTC+1 all year (no daylight saving since 2009). A fixed offset needs no time zone
 # database, which Windows does not ship.
 TUNIS = timezone(timedelta(hours=1), "Africa/Tunis")
@@ -209,6 +212,7 @@ class AnalysisOrchestrator:
             return self._retake(reason or "blurry")
 
         key_sentence = build_key_sentence(validated)
+        steps: list[str] = []
         if is_receipt(validated.doc_type):
             # Already paid: nothing to do, so no procedure lookup and no model-written extra.
             message, checklist, sources, outcome = key_sentence, [], [], "answered"
@@ -225,6 +229,7 @@ class AnalysisOrchestrator:
                 key_sentence = build_key_sentence(validated, procedure.bill_label_derja)
                 message = f"{key_sentence} {procedure.spoken_derja}"
                 checklist, sources, outcome = [], [procedure.source], "answered"
+                steps = procedure.steps
             elif procedure is not None and procedure.verified and procedure.steps:
                 message, checklist = key_sentence, []
                 try:
@@ -240,20 +245,26 @@ class AnalysisOrchestrator:
                     checklist = extra[1]
                 outcome = "answered"
                 sources = [procedure.source]
+                steps = procedure.steps
             else:
-                # No official steps for this paper, but the user still hears the facts.
-                message = f"{key_sentence} {GENERIC_BILL_STEPS}"
+                # No official steps for this paper, but the user still hears the facts. A letter
+                # without both an amount and a date is never told to pay.
+                complete = validated.amount and validated.deadline
+                message = f"{key_sentence} {GENERIC_BILL_STEPS if complete else LETTER_NOTICE}"
                 checklist, sources, outcome = [], [], "read_only"
 
         paper: SavedPaper | None = None
         if consent_to_save:
-            recap = (
-                f"{validated.doc_type}"
-                + (f" from {validated.issuer}" if validated.issuer else "")
-                + f"; amount {validated.amount}; "
-                + (f"date {validated.date}" if validated.date else f"deadline {validated.deadline}")
-                + f". {validated.action or ''}"
-            ).strip()
+            parts = [
+                validated.doc_type + (f" from {validated.issuer}" if validated.issuer else "")
+            ]
+            if validated.amount:
+                parts.append(f"amount {validated.amount}")
+            if validated.date:
+                parts.append(f"date {validated.date}")
+            elif validated.deadline:
+                parts.append(f"deadline {validated.deadline}")
+            recap = f"{'; '.join(parts)}. {validated.action or ''}".strip()
             paper = await run_tool(
                 "save_find", lambda: self._save(owner_id, validated, recap, sources)
             )
@@ -264,6 +275,7 @@ class AnalysisOrchestrator:
             message=message,
             fields=validated,
             checklist=checklist,
+            steps=steps,
             sources=sources,
             confidence=validated.confidence,
         )
@@ -323,21 +335,29 @@ class AnalysisOrchestrator:
         if not fields.readable or fields.confidence < self.settings.min_field_confidence:
             return None, hint or "blurry"
         # A receipt is already settled: its key date is the date printed on it, and it has
-        # no deadline. A bill needs a deadline. Complete key fields are never a retake,
-        # whatever the model said about blank paper or other papers in the frame.
+        # no deadline. A bill needs an amount and a deadline; a letter needs neither, so it
+        # never loops on retakes. Complete key fields are never a retake, whatever the model
+        # said about blank paper or other papers in the frame.
         receipt = is_receipt(fields.doc_type)
         when = fields.date if receipt else fields.deadline
         # The issuer is optional: an unknown one is spoken as nothing, never guessed.
         issuer = resolve_issuer(_clean_label(fields.issuer), text)
-        if not fields.amount or not when:
+        letter = fields.doc_type.strip().casefold().replace(" ", "_") in LETTER_TYPES
+        if not letter and (not fields.amount or not when):
             return None, hint or "cut_off"
 
+        # A value that is given must still be printed on the paper. A letter's "amount"
+        # without any number in it is simply no amount.
         amount = normalize_amount(fields.amount)
-        if amount is None or not amount_in_text(amount, text):
+        if amount is None:
+            if not letter:
+                return None, "numbers_not_clear"
+        elif not amount_in_text(amount, text):
             return None, "numbers_not_clear"
-        if not deadline_in_text(when, text):
-            return None, "numbers_not_clear"
-        when = parse_date(when) or " ".join(when.split())[:60]
+        if when:
+            if not deadline_in_text(when, text):
+                return None, "numbers_not_clear"
+            when = parse_date(when) or " ".join(when.split())[:60]
         deadline, date = (None, when) if receipt else (when, None)
 
         action = _clean_label(fields.action, limit=200)
@@ -345,7 +365,7 @@ class AnalysisOrchestrator:
             fields.model_copy(
                 update={
                     "issuer": issuer,
-                    "amount": amount.text,
+                    "amount": amount.text if amount else None,
                     "deadline": deadline,
                     "date": date,
                     "action": action,

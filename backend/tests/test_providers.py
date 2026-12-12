@@ -113,7 +113,7 @@ async def test_groq_forces_arabic_and_biases_recognition_with_the_command_words(
     body = captured["body"]
     assert b'name="language"\r\n\r\nar\r\n' in body
     assert b'name="prompt"\r\n\r\n' + WHISPER_PROMPT.encode("utf-8") + b"\r\n" in body
-    assert len(WHISPER_PROMPT) < 200  # a short prompt
+    assert len(WHISPER_PROMPT) < 150  # short: Groq limits the prompt's length
 
 
 @pytest.mark.parametrize(
@@ -176,6 +176,43 @@ async def test_groq_rejection_logs_status_and_error_but_not_audio_or_transcript(
     assert "invalid_request_error" in caplog.text
     assert "secret-audio-bytes" not in caplog.text
     assert "test-key" not in caplog.text
+
+
+def _groq_replying(*statuses):
+    """A GroqWhisperProvider whose calls get these statuses in turn."""
+    bodies = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        status = statuses[min(len(bodies), len(statuses)) - 1]
+        if status != 200:
+            return httpx.Response(status, json={"error": {"message": "prompt is too long"}})
+        return httpx.Response(200, json={"text": "نعم"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GroqWhisperProvider(Settings(groq_api_key="test-key"), client), bodies
+
+
+@pytest.mark.asyncio
+async def test_groq_retries_once_without_the_prompt_when_the_request_is_rejected():
+    provider, bodies = _groq_replying(400, 200)
+    assert await provider.transcribe(b"voice-sample", "audio/mp4") == "نعم"
+    first, second = bodies
+    assert b'name="prompt"' in first and b'name="prompt"' not in second
+    for body in bodies:  # the retry is otherwise the same request
+        assert b'name="language"' in body and b'name="model"' in body and b"voice-sample" in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "calls", "reason"),
+    [(400, 2, "provider_rejected"), (429, 1, "provider_busy"), (500, 1, "provider_unavailable")],
+)
+async def test_groq_retries_only_a_rejection_and_only_once(status, calls, reason):
+    provider, bodies = _groq_replying(status)
+    with pytest.raises(ProviderError) as caught:
+        await provider.transcribe(b"voice-sample", "audio/mp4")
+    assert caught.value.reason == reason and len(bodies) == calls
 
 
 @pytest.mark.asyncio

@@ -205,9 +205,10 @@ All responses include `Cache-Control: no-store`.
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/health` | `GET` | Health check returning `{"status": "ok"}`. No key required. |
-| `/analyze` | `POST` | Accepts raw JPEG/PNG/WebP body + `X-Consent-To-Process: true`. Reads, validates, and explains in Derja. Saves only if `X-Consent-To-Save: true` is present. |
+| `/analyze` | `POST` | Accepts raw JPEG/PNG/WebP body + `X-Consent-To-Process: true`. Reads, validates, and explains in Derja. Saves only if `X-Consent-To-Save: true` is present. `steps` holds the matched procedure's verified steps (empty when none). |
 | `/tts` | `POST` | Accepts `{"text": "...", "provider": "elevenlabs"\|"azure"\|"gemini" (optional)}` (max 400 chars). Returns WAV audio (`audio/wav`, 24 kHz 16-bit mono, 500 ms leading silence; digits and symbols spoken as Arabic words). |
-| `/intent` | `POST` | Accepts raw audio body + `X-Consent-To-Process: true`. Returns transcript and matched intent via Groq Whisper. |
+| `/intent` | `POST` | Accepts raw audio body + `X-Consent-To-Process: true`. Returns transcript and matched intent via Groq Whisper; `affirmed: true` means "yes" was said with that command, and `delete_all` always has `needs_confirmation: true`. |
+| `/ask` | `POST` | Accepts `{"question", "fields": {"type", "issuer", "amount", "deadline", "recap"}, "steps": []}` + `X-Consent-To-Process: true`. The question and these facts are sent to Google Gemini. Returns `{"answer", "grounded"}`; links, phone numbers, amounts and dates that are not in the input are rejected, and `grounded: false` carries a fixed sentence. |
 | `/papers` | `GET` | Search papers saved with consent during the current session. |
 | `/papers/{paper_id}` | `DELETE` | Delete a saved paper from the current session. |
 
@@ -216,7 +217,7 @@ All responses include `Cache-Control: no-store`.
 | `outcome` | Meaning | `fields` |
 |---|---|---|
 | `answered` | Supported paper: a STEG, SONEDE, Topnet, Tunisie Telecom or Ooredoo bill (spoken facts, fixed Derja payment steps, source) or a payment receipt (`doc_type`: `payment_receipt`, says it is already paid and to keep it; `fields.date` holds the printed date and `deadline` is `null`). | Filled |
-| `read_only` | Paper was read and validated, but there are no verified steps for it, or its deadline is before today (Africa/Tunis): the message then says so and to contact the issuer. The message still states type, issuer, amount, and deadline. | Filled |
+| `read_only` | Paper was read and validated (a letter needs no amount or deadline), but there are no verified steps for it, or its deadline is before today (Africa/Tunis): the message then says so and to contact the issuer. The message still states type, issuer, amount, and deadline. | Filled |
 | `retake` | Photo is not trustworthy enough. `reason` is one of: `too_dark`, `blurry`, `cut_off`, `numbers_not_clear`, `not_a_paper`. (`cut_off` means printed text lines are truncated at the edge or issuer/amount/date is missing; blank paper past the frame or nearby papers are not a reason.) | `null` |
 
 **Validation guarantees:**

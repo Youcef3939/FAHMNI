@@ -14,7 +14,6 @@
     <string name="my_papers_description">أوراقي. زر لفتح الأوراق اللي قريتهم قبل.</string>
     <string name="repeat">عاود</string>
     <string name="repeat_description">عاود. اسمع آخر جملة مرة أخرى.</string>
-    <string name="my_papers_placeholder">قريب باش تلقى هوني أوراقك.</string>
 
     <!-- Table scan messages (placeholder Derja), one per state. -->
     <string name="scan_no_paper">ما نشوفش ورقة. حرّك التليفون شوية شوية على الطاولة.</string>
@@ -94,10 +93,89 @@
     <string name="share_button_description">ابعثها لشخص نثق فيه. زر باش نبعث ملخّص الورقة، من غير الصورة.</string>
     <string name="share_question">نبعث الملخّص؟</string>
     <string name="share_chooser_title">ابعث الملخّص</string>
-    <string name="share_line_type">نوع الورقة: %1$s</string>
-    <string name="share_line_issuer">الجهة: %1$s</string>
-    <string name="share_line_amount">المبلغ: %1$s</string>
-    <string name="share_line_date">التاريخ: %1$s</string>
+    <!-- The summary that is read, then sent. PLACEHOLDER Derja, to be checked by a native speaker. -->
+    <string name="summary_title">ملخّص ورقة.</string>
+    <string name="summary_type">النوع: %1$s.</string>
+    <string name="summary_issuer">الجهة: %1$s.</string>
+    <string name="summary_amount">المبلغ: %1$s.</string>
+    <string name="summary_deadline">آخر أجل: %1$s.</string>
+    <string name="summary_deadline_passed">آخر أجل: %1$s، وفات.</string>
+    <string name="summary_date">التاريخ: %1$s.</string>
+
+    <!-- My papers. PLACEHOLDER Derja, to be checked by a native speaker. -->
+    <string name="keep_question">تحب نسجّل معلومات الورقة في أوراقك؟</string>
+    <string name="keep_done">سجّلت الورقة في أوراقك.</string>
+    <string name="keep_failed">ما نجّمتش نسجّل الورقة.</string>
+    <string name="delete_one_question">تحب نمسح هالورقة؟</string>
+    <string name="delete_all_question">تحب نمسح أوراقك الكل؟</string>
+    <string name="paper_deleted">مسحت الورقة.</string>
+    <string name="all_deleted">مسحت أوراقك الكل.</string>
+    <string name="papers_none">ما عندك حتى ورقة مسجّلة.</string>
+    <string name="papers_one">عندك ورقة وحدة.</string>
+    <string name="papers_two">عندك زوز أوراق.</string>
+    <string name="papers_many">عندك %1$s أوراق.</string>
+    <string name="papers_item">الورقة %1$s: %2$s.</string>
+    <string name="papers_hint">قول نمرو الورقة باش تسمعها. باش تمسحها، قول امسح والنمرو.</string>
+    <string name="line_deadline">آخر أجل %1$s</string>
+    <string name="line_passed">فات</string>
+    <string name="next_deadline">أقرب أجل: %1$s.</string>
+    <string name="next_none">ما فمّاش أجل قادم في أوراقك.</string>
+    <string name="next_no_date">ما فمّاش حتى أجل في أوراقك.</string>
+    <string name="next_passed">وهاذوما فات أجلهم: %1$s.</string>
+    <string name="total_due">لازمك في الكل %1$s.</string>
+    <string name="total_passed">منهم %1$s فات أجلهم.</string>
+    <string name="total_none">ما فمّاش حتى مبلغ في أوراقك.</string>
+    <string name="total_unpriced">أوراق من غير مبلغ: %1$s.</string>
+    <!-- Buttons of the list -->
+    <string name="open_paper_description">اسمع الورقة. %1$s</string>
+    <string name="delete_paper">امسح</string>
+    <string name="delete_paper_description">امسح الورقة. %1$s</string>
+    <string name="delete_all">امسح الكل</string>
+    <string name="delete_all_description">امسح أوراقك الكل. زر. نسألك قبل ما نمسح.</string>
+    <string name="back">ارجع</string>
+    <string name="back_description">ارجع للكاميرا.</string>
+
+    <!-- Answers to questions by voice. PLACEHOLDER Derja, to be checked by a native speaker. -->
+    <string name="answer_amount">المبلغ %1$s.</string>
+    <string name="answer_amount_missing">ما لقيتش المبلغ في الورقة.</string>
+    <string name="answer_deadline">آخر أجل %1$s.</string>
+    <string name="answer_deadline_passed">آخر أجل كان %1$s، وفات.</string>
+    <string name="answer_deadline_missing">ما لقيتش آخر أجل في الورقة.</string>
+    <string name="answer_issuer">الورقة هاذي من %1$s.</string>
+    <string name="answer_issuer_missing">ما لقيتش في الورقة شكون باعثها.</string>
+    <string name="answer_where_missing">ما لقيتش في الورقة وين تخلّص.</string>
+    <string name="answer_already_paid">الخلاص تمّ من قبل. ما عندك ما تخلّص.</string>
+    <string name="answer_overdue_contact">الأجل هذا فات. اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل.</string>
+    <!-- Payment places: the first part of the verified spoken_derja of backend/app/data/procedures.json. -->
+    <string name="where_steg">تنجم تخلّص في شبابيك الستاغ.</string>
+    <string name="where_sonede">تنجم تخلّص في وكالة الصوناد، ولا في البوسطة، ولا على الإنترنت.</string>
+    <string name="where_topnet">تنجم تخلّص في أي مكتب بوسطة، ولا بتطبيق دي 17، ولا في منصة باي سمارت.</string>
+    <string name="where_tunisie_telecom">تنجم تخلّص بتطبيق ماي تي تي، ولا على موقع تونس تيليكوم.</string>
+    <string name="where_ooredoo">تنجم تخلّص بتطبيق ماي أوريدو.</string>
+    <string name="amount_dinars">%1$s دينار</string>
+    <string name="amount_dinars_millimes">%1$s دينار و %2$s مليم</string>
+    <string name="amount_euros">%1$s أورو</string>
+    <string name="amount_dollars">%1$s دولار</string>
+    <string name="type_bill">فاتورة</string>
+    <string name="type_bill_steg">فاتورة ضو</string>
+    <string name="type_bill_sonede">فاتورة ماء</string>
+    <string name="type_bill_topnet">فاتورة انترنت</string>
+    <string name="type_bill_phone">فاتورة تيليفون</string>
+    <string name="type_receipt">وصل خلاص</string>
+    <string name="type_tax">ورقة جباية</string>
+    <string name="type_court">ورقة محكمة</string>
+    <string name="type_bank">ورقة من البنك</string>
+    <string name="type_medical">ورقة طبية</string>
+    <string name="type_administrative">ورقة إدارية</string>
+    <string name="type_other">ورقة</string>
+    <string name="issuer_topnet">توبنات</string>
+    <string name="issuer_tunisie_telecom">تونس تيليكوم</string>
+    <string name="issuer_ooredoo">أوريدو</string>
+    <string name="issuer_onas">الأونّاس</string>
+    <string name="issuer_orange">أورنج</string>
+    <string name="issuer_cnam">الكنام</string>
+    <string name="issuer_cnss">الصندوق الوطني للضمان الاجتماعي</string>
+    <string name="issuer_poste">البوسطة</string>
     <!-- Deadline reminders (PLACEHOLDER Derja, to be checked by a native speaker) -->
     <string name="ask_reminder">تحب نفكّرك قبل آخر أجل؟ جاوبني بأيه ولا لا.</string>
     <string name="notif_permission">باش نفكّرك، نحتاج إذن الإشعارات. توّا باش يطلعلك سؤال. اختار الخيار الأول.</string>

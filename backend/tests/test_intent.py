@@ -4,7 +4,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.intents import INTENT_PHRASES, match_intent, normalize_transcript
+from app.intents import (
+    INTENT_PHRASES,
+    WHISPER_PROMPT,
+    match_command,
+    match_intent,
+    normalize_transcript,
+)
 from app.main import create_app
 from app.models import IntentName
 from app.providers import ProviderError
@@ -86,7 +92,8 @@ def test_commands_are_found_inside_a_longer_sentence():
     "phrase",
     [
         "آه لا",  # yes and no
-        "باهي وقف",  # yes and stop
+        "لا وقف",  # no and stop
+        "باهي عاود وقف",  # yes and two commands
         "عاود ورقة أخرى",  # repeat and scan another
         "نعم لا نعم",
         "اقرا الأرقام وقف",
@@ -109,7 +116,93 @@ def test_words_are_matched_whole_not_as_substrings():
 
 def test_every_intent_has_several_phrases():
     assert I.UNKNOWN not in INTENT_PHRASES
-    assert all(len(phrases) >= 4 for phrases in INTENT_PHRASES.values())
+    newer = {I.SHARE, I.MY_PAPERS, I.NEXT_DEADLINE, I.TOTAL_DUE, I.ASK_ISSUER, I.DELETE_ALL}
+    assert set(INTENT_PHRASES) == set(I) - {I.UNKNOWN}
+    assert all(len(p) >= (2 if intent in newer else 4) for intent, p in INTENT_PHRASES.items())
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("ابعث", I.SHARE), ("شارك", I.SHARE), ("ابعثها", I.SHARE), ("ارسل", I.SHARE), ("أرسل", I.SHARE),
+        ("أوراقي", I.MY_PAPERS), ("ورقاتي", I.MY_PAPERS), ("الأوراق اللي حفظت", I.MY_PAPERS),
+        ("أقرب أجل", I.NEXT_DEADLINE), ("وقتاش أقرب أجل؟", I.NEXT_DEADLINE),
+        ("شنوة لازمني نخلّص", I.TOTAL_DUE), ("قداش لازمني في الكل", I.TOTAL_DUE),
+        ("شكون باعثها", I.ASK_ISSUER), ("من عند شكون", I.ASK_ISSUER),
+        ("من عند شكون باعثها", I.ASK_ISSUER),
+        ("امسح الكل", I.DELETE_ALL), ("امسح كل الأوراق", I.DELETE_ALL),
+        # the longer new phrases do not change the shorter, older ones
+        ("قداش", I.ASK_AMOUNT), ("وقتاش", I.ASK_DEADLINE), ("آخر أجل", I.ASK_DEADLINE),
+        ("وراقي", I.FIND_SAVED_PAPER), ("ورقة أخرى", I.SCAN_ANOTHER),
+    ],
+)
+def test_newer_commands(phrase, expected):
+    assert match_intent(phrase) == (expected, 0.9)
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["لا ما نحبش نمسح، امسح الكل", "ابعثها وامسح الكل، وقف", "شارك وراقي", "امسح الكل ورقة جديدة"],
+)
+def test_newer_commands_stay_unknown_when_ambiguous(phrase):
+    assert match_intent(phrase) == (I.UNKNOWN, 0.0)
+
+
+@pytest.mark.parametrize("phrase", ["ابعثلي", "مشارك", "الأوراق", "امسح", "شكون", "أقرب"])
+def test_newer_commands_need_whole_words_and_whole_phrases(phrase):
+    assert match_intent(phrase) == (I.UNKNOWN, 0.0)
+
+
+def test_whisper_prompt_is_short_and_starts_with_the_most_useful_commands():
+    assert len(WHISPER_PROMPT) < 150
+    items = WHISPER_PROMPT.split("، ")
+    assert [match_intent(item)[0] for item in items[:6]] == [
+        I.YES, I.YES, I.NO, I.REPEAT, I.STOP, I.SCAN_ANOTHER
+    ]
+    # every item is a command the backend understands
+    assert all(match_intent(item)[0] is not I.UNKNOWN for item in items)
+    used_by_the_app = {I.ASK_AMOUNT, I.ASK_DEADLINE, I.ASK_WHERE_TO_GO, I.ASK_ISSUER, I.SHARE, I.READ_NUMBERS}
+    assert used_by_the_app <= {match_intent(item)[0] for item in items}
+
+
+# ---- "yes" together with one command -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected"),
+    [
+        ("آه ابعثها", I.SHARE), ("ايه باهي شارك", I.SHARE), ("باهي وقف", I.STOP),
+        ("نعم عاود", I.REPEAT), ("باهي ورقة أخرى", I.SCAN_ANOTHER), ("آه امسح الكل", I.DELETE_ALL),
+    ],
+)
+def test_yes_with_one_command_is_that_command_affirmed(phrase, expected):
+    assert match_command(phrase) == (expected, 0.9, True)
+
+
+@pytest.mark.parametrize("phrase", ["آه", "ابعثها", "لا", "وقف"])
+def test_a_single_command_is_not_affirmed(phrase):
+    assert match_command(phrase)[2] is False
+
+
+@pytest.mark.parametrize(
+    "phrase", ["لا ابعثها", "موش باهي، عاود", "آه لا", "آه لا ابعثها", "آه ابعثها وقف"]
+)
+def test_no_or_two_commands_are_never_guessed(phrase):
+    assert match_command(phrase) == (I.UNKNOWN, 0.0, False)
+
+
+@pytest.mark.parametrize(
+    ("transcript", "intent", "affirmed", "confirm"),
+    [
+        ("آه ابعثها", "share", True, False),
+        ("ابعثها", "share", False, False),
+        ("امسح الكل", "delete_all", False, True),
+        ("آه امسح الكل", "delete_all", True, True),
+    ],
+)
+def test_endpoint_reports_affirmed_and_confirms_delete_all(transcript, intent, affirmed, confirm):
+    body = call_intent(SpeechSaying(transcript)).json()
+    assert (body["intent"], body["affirmed"], body["needs_confirmation"]) == (intent, affirmed, confirm)
 
 
 # ---- endpoint ---------------------------------------------------------------------
@@ -142,6 +235,7 @@ def test_endpoint_keeps_its_contract_for_a_match():
     assert response.status_code == 200
     assert response.json() == {
         "transcript": "موش باهي", "intent": "no", "confidence": 0.9, "needs_confirmation": False,
+        "affirmed": False,
     }
 
 
@@ -159,6 +253,7 @@ def test_endpoint_treats_silence_as_unknown_not_an_error():
     assert response.status_code == 200
     assert response.json() == {
         "transcript": "", "intent": "unknown", "confidence": 0.0, "needs_confirmation": True,
+        "affirmed": False,
     }
 
 
@@ -170,4 +265,6 @@ def test_endpoint_still_reports_a_real_provider_failure():
 def test_the_transcript_is_never_logged(caplog):
     with caplog.at_level(logging.DEBUG):
         call_intent(SpeechSaying("zzsecretzz نعم"))
+        unknown = call_intent(SpeechSaying("zzsecretzz")).json()
+    assert unknown["intent"] == "unknown" and unknown["transcript"] == "zzsecretzz"
     assert all("zzsecretzz" not in r.getMessage() for r in caplog.records)

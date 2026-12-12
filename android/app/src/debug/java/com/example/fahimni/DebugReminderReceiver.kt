@@ -21,15 +21,18 @@ class DebugReminderReceiver : BroadcastReceiver() {
         Thread {
             try {
                 val papers = WaitingPapers(app)
-                val meta = papers.allMeta().lastOrNull() ?: run {
+                val paper = papers.records().firstOrNull() ?: run {
                     val soon = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, 3) }
-                    SavedPaperMeta(
-                        "paper_debug", Issuer.STEG, "12,500",
-                        Deadline(soon.get(Calendar.DAY_OF_MONTH), soon.get(Calendar.MONTH) + 1, soon.get(Calendar.YEAR)),
-                    ).also { papers.saveMeta(it) }
+                    val date = "%d/%d/%d".format(
+                        soon.get(Calendar.DAY_OF_MONTH), soon.get(Calendar.MONTH) + 1, soon.get(Calendar.YEAR),
+                    )
+                    SavedPaper(
+                        "paper_debug", "utility_bill", "STEG", "12,500", date, "", emptyList(),
+                        System.currentTimeMillis(), reminder = true,
+                    ).also { papers.saveRecord(it) }
                 }
                 ReminderScheduler.scheduleAt(
-                    app, meta.id, ReminderKind.DEBUG, System.currentTimeMillis() + 60_000L,
+                    app, paper.id, ReminderKind.DEBUG, System.currentTimeMillis() + 60_000L,
                 )
             } finally {
                 pending.finish()

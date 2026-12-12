@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime, timezone
 
 import pytest
@@ -6,13 +7,14 @@ from app.config import Settings
 from app.derja import (
     GENERIC_BILL_STEPS,
     ISSUER_NAMES,
+    LETTER_NOTICE,
     MEDICAL_MESSAGE,
     OVERDUE_NOTICE,
     UNSUPPORTED_MESSAGE,
 )
 from app.issuers import resolve_issuer
 from app.knowledge import ProcedureKnowledgeBase
-from app.models import DocumentFields, Explanation
+from app.models import AskRequest, DocumentFields, Explanation
 from app.orchestrator import AnalysisOrchestrator, is_overdue, today_in_tunis
 from app.pronunciation import PronunciationOverrides
 from app.providers import ProviderError
@@ -940,3 +942,117 @@ async def test_telecom_answer_is_fixed_text_only(settings, fake_vision, fake_spe
     assert fake_vision.explain_calls == 0  # no model-written Derja
     assert first.message == second.message
     assert len(first.message) <= Settings().tts_max_chars <= 400
+
+
+# ---- steps in the response ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("issuer", ["STEG", "SONEDE", "Topnet", "Tunisie Telecom", "Ooredoo"])
+async def test_the_matched_procedure_steps_are_returned_and_fit_ask(
+    settings, fake_vision, fake_speech, caplog, issuer
+):
+    knowledge = ProcedureKnowledgeBase()
+    orchestrator = AnalysisOrchestrator(settings, fake_vision, fake_speech, knowledge)
+    with_issuer(fake_vision, issuer)
+    with caplog.at_level(logging.DEBUG):
+        result = await run(orchestrator, save=True)
+
+    assert result.steps == knowledge.find("utility_bill", issuer).steps and result.steps
+    AskRequest(question="x", fields={}, steps=result.steps)  # accepted by POST /ask as they are
+    assert not any(step in caplog.text for step in result.steps)
+
+
+@pytest.mark.asyncio
+async def test_steps_of_a_model_explained_procedure_are_returned(orchestrator):
+    assert (await run(orchestrator)).steps == ["Use a payment method listed on the bill."]
+
+
+@pytest.mark.asyncio
+async def test_there_are_no_steps_without_a_matched_procedure(orchestrator, fake_vision):
+    with_issuer(fake_vision, "Orange")
+    assert (await run(orchestrator)).steps == []
+    with_deadline(fake_vision, issuer="STEG")  # overdue: no payment steps
+    assert (await run(orchestrator)).steps == []
+
+
+# ---- letters without an amount ------------------------------------------------------
+
+CNAM_TEXT = (
+    "CNAM Objet: Renouvellement carte de soins. Reference: CNAM/2026/4521. "
+    "Merci de vous presenter a votre centre CNAM avant le: 30/01/2027."
+)
+
+
+def a_letter(fake_vision, ocr_text=CNAM_TEXT, **fields):
+    values = {
+        "doc_type": "administrative_letter", "issuer": "CNAM", "deadline": "30/01/2027",
+        "confidence": 0.95, "readable": True, **fields,
+    }
+
+    async def classify(text):
+        return DocumentFields(**values)
+
+    fake_vision.classify = classify
+    fake_vision.ocr_text = ocr_text
+
+
+@pytest.mark.asyncio
+async def test_a_letter_without_an_amount_is_read_not_retaken(orchestrator, fake_vision):
+    a_letter(fake_vision, quality_issue="cut_off")  # the model's hint does not force a retake
+    result = await run(orchestrator, save=True)
+
+    assert result.outcome == "read_only" and result.retake is False
+    assert result.message == f"هاذي ورقة إدارية من CNAM. آخر أجل 30 جانفي 2027. {LETTER_NOTICE}"
+    assert (result.fields.issuer, result.fields.deadline, result.fields.amount) == (
+        "CNAM", "2027-01-30", None
+    )
+    assert result.steps == [] and result.sources == []
+    recap = orchestrator.archive.search("local-test")[0].recap
+    assert recap == "administrative_letter from CNAM; deadline 2027-01-30."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("doc_type", ["administrative_letter", "bank_letter", "court_document", "tax_notice"])
+async def test_no_letter_type_needs_an_amount_or_a_date(orchestrator, fake_vision, doc_type):
+    a_letter(fake_vision, doc_type=doc_type, issuer=None, deadline=None, amount="néant")
+    result = await run(orchestrator)
+    assert result.outcome == "read_only" and result.fields.amount is None
+    assert result.message.endswith(LETTER_NOTICE) and "المبلغ" not in result.message
+    assert "آخر أجل" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_a_letter_with_an_amount_but_no_date_is_not_told_to_pay(orchestrator, fake_vision):
+    a_letter(fake_vision, "Montant 100 DT.", amount="100 DT", deadline=None, issuer=None)
+    result = await run(orchestrator)
+    assert result.message == f"هاذي ورقة إدارية. المبلغ 100 دينار. {LETTER_NOTICE}"
+
+
+@pytest.mark.asyncio
+async def test_an_old_letter_says_the_date_passed(orchestrator, fake_vision):
+    a_letter(fake_vision, "Avant le 01/12/2026.", deadline="01/12/2026")
+    result = await run(orchestrator)
+    assert result.message.endswith(f"آخر أجل 1 ديسمبر 2026. {OVERDUE_NOTICE}")
+
+
+@pytest.mark.asyncio
+async def test_a_value_that_is_not_printed_is_still_refused(orchestrator, fake_vision):
+    a_letter(fake_vision, amount="999 DT")
+    assert (await run(orchestrator)).reason == "numbers_not_clear"
+    a_letter(fake_vision, deadline="05/05/2027")
+    assert (await run(orchestrator)).reason == "numbers_not_clear"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update", [{"readable": False}, {"confidence": 0.3}])
+async def test_an_unreadable_letter_is_still_a_retake(orchestrator, fake_vision, update):
+    a_letter(fake_vision, **update)
+    assert (await run(orchestrator)).outcome == "retake"
+
+
+@pytest.mark.asyncio
+async def test_a_bill_without_an_amount_is_still_a_retake(orchestrator, fake_vision):
+    a_letter(fake_vision, doc_type="utility_bill", issuer="STEG")
+    result = await run(orchestrator)
+    assert result.outcome == "retake" and result.reason == "cut_off"

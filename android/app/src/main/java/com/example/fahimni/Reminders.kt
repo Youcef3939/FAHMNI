@@ -23,9 +23,11 @@ import java.util.TimeZone
 // BroadcastReceiver that posts the notification. Nothing about a paper is ever logged.
 // ---------------------------------------------------------------------------------------------
 
-/** "الستاغ" / "الصوناد". */
-fun Context.issuerName(issuer: Issuer): String =
-    getString(if (issuer == Issuer.STEG) R.string.issuer_steg else R.string.issuer_sonede)
+/** The fixed sentences, with the wording of strings.xml. */
+fun Context.paperSpeaker() = PaperSpeaker(
+    words = { id, args -> getString(id, *args.toTypedArray()) },
+    months = resources.getStringArray(R.array.months).toList(),
+)
 
 /** "20 ديسمبر 2026". */
 fun Context.spokenDeadline(deadline: Deadline): String =
@@ -41,16 +43,20 @@ object ReminderScheduler {
     const val ACTION_FIRE = "com.example.fahimni.REMINDER"
     const val EXTRA_ID = "paper_id"
 
-    /** Schedules every reminder of [meta] that is still in the future. Returns how many were set. */
-    fun schedule(
-        context: Context,
-        meta: SavedPaperMeta,
+    /** The reminder times of [paper] that are still ahead; none without a readable deadline. */
+    fun slotsFor(
+        paper: SavedPaper,
         nowMillis: Long = System.currentTimeMillis(),
         zone: TimeZone = TimeZone.getDefault(),
-    ): Int {
-        val d = meta.deadline
-        val slots = ReminderTimes.slots(d.year, d.month, d.day, nowMillis, zone)
-        slots.forEach { scheduleAt(context, meta.id, it.kind, it.atMillis) }
+    ): List<ReminderSlot> {
+        val d = PaperSpeaker.parseDate(paper.deadline) ?: return emptyList()
+        return ReminderTimes.slots(d.year, d.month, d.day, nowMillis, zone)
+    }
+
+    /** Schedules every reminder of [paper] that is still in the future. Returns how many were set. */
+    fun schedule(context: Context, paper: SavedPaper): Int {
+        val slots = slotsFor(paper)
+        slots.forEach { scheduleAt(context, paper.id, it.kind, it.atMillis) }
         return slots.size
     }
 
@@ -72,10 +78,10 @@ object ReminderScheduler {
     }
 
     /** After a restart or an update the alarms are gone: set them again from the saved papers. */
-    fun rescheduleAll(context: Context, papers: List<SavedPaperMeta>) {
-        for (meta in papers) {
-            cancel(context, meta.id)
-            schedule(context, meta)
+    fun rescheduleAll(context: Context, papers: List<SavedPaper>) {
+        for (paper in papers) {
+            cancel(context, paper.id)
+            if (paper.reminder) schedule(context, paper)
         }
     }
 
@@ -95,8 +101,8 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(ReminderScheduler.EXTRA_ID) ?: return
         val app = context.applicationContext
-        val meta = WaitingPapers(app).loadMeta(id) ?: return  // deleted since: nothing to say
-        ReminderNotifier.show(app, meta)
+        val paper = WaitingPapers(app).record(id) ?: return  // deleted since: nothing to say
+        ReminderNotifier.show(app, paper)
     }
 }
 
@@ -108,7 +114,7 @@ class BootReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
-                ReminderScheduler.rescheduleAll(app, WaitingPapers(app).allMeta())
+                ReminderScheduler.rescheduleAll(app, WaitingPapers(app).records())
             } finally {
                 pending.finish()
             }
@@ -126,8 +132,9 @@ object ReminderNotifier {
      * After unlocking, the full version shows the issuer and the deadline. Tapping it opens the app.
      */
     @SuppressLint("MissingPermission")  // canNotify() checks it
-    fun show(context: Context, meta: SavedPaperMeta) {
+    fun show(context: Context, paper: SavedPaper) {
         if (!context.canNotify()) return
+        val deadline = PaperSpeaker.parseDate(paper.deadline) ?: return
         createChannel(context)
         val publicText = context.getString(R.string.reminder_public_text)
         val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -135,20 +142,21 @@ object ReminderNotifier {
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(publicText)
             .build()
-        val title = meta.issuer?.let { context.getString(R.string.reminder_title_issuer, context.issuerName(it)) }
+        val title = context.paperSpeaker().issuerLabel(paper.issuer)
+            ?.let { context.getString(R.string.reminder_title_issuer, it) }
             ?: context.getString(R.string.reminder_title)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(context.getString(R.string.reminder_text, context.spokenDeadline(meta.deadline)))
+            .setContentText(context.getString(R.string.reminder_text, context.spokenDeadline(deadline)))
             .setTicker(publicText)  // TalkBack announces the ticker: the generic sentence, in Arabic
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
-            .setContentIntent(openPaper(context, meta.id))
+            .setContentIntent(openPaper(context, paper.id))
             .setAutoCancel(true)
             .build()
-        NotificationManagerCompat.from(context).notify(meta.id.hashCode(), notification)
+        NotificationManagerCompat.from(context).notify(paper.id.hashCode(), notification)
     }
 
     private fun createChannel(context: Context) {

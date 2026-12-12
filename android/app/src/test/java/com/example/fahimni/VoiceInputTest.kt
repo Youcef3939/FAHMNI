@@ -13,6 +13,25 @@ class VoiceInputTest {
         assertEquals(VoiceIntent.SCAN_ANOTHER, VoiceIntent.fromWire("scan_another"))
         assertEquals(VoiceIntent.READ_NUMBERS, VoiceIntent.fromWire("read_numbers"))
         assertEquals(VoiceIntent.STOP, VoiceIntent.fromWire("stop"))
+        assertEquals(VoiceIntent.ASK_AMOUNT, VoiceIntent.fromWire("ask_amount"))
+        assertEquals(VoiceIntent.ASK_DEADLINE, VoiceIntent.fromWire("ask_deadline"))
+        assertEquals(VoiceIntent.ASK_WHERE_TO_GO, VoiceIntent.fromWire("ask_where_to_go"))
+        assertEquals(VoiceIntent.ASK_ISSUER, VoiceIntent.fromWire("ask_issuer"))
+        assertEquals(VoiceIntent.SHARE, VoiceIntent.fromWire("share"))
+    }
+
+    @Test
+    fun the_saved_papers_intents_become_their_commands() {
+        val commands = mapOf(
+            "my_papers" to VoiceCommand.MY_PAPERS,
+            "find_saved_paper" to VoiceCommand.MY_PAPERS,
+            "next_deadline" to VoiceCommand.NEXT_DEADLINE,
+            "total_due" to VoiceCommand.TOTAL_DUE,
+            "delete_all" to VoiceCommand.DELETE_ALL,
+        )
+        for ((wire, command) in commands) {
+            assertEquals(wire, command, commandFor(VoiceIntent.fromWire(wire), "x", hasSensitive = false))
+        }
     }
 
     @Test
@@ -20,10 +39,8 @@ class VoiceInputTest {
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire("unknown"))
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire(null))
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire(""))
-        // The backend knows these; the app does not use them.
-        for (unused in listOf("take_photo", "ask_amount", "ask_deadline", "ask_where_to_go", "find_saved_paper")) {
-            assertEquals(unused, VoiceIntent.UNKNOWN, VoiceIntent.fromWire(unused))
-        }
+        // The backend knows this one; the app does not use it.
+        assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire("take_photo"))
         assertEquals(VoiceIntent.UNKNOWN, VoiceIntent.fromWire("something_new"))
     }
 
@@ -64,15 +81,53 @@ class VoiceInputTest {
 
     @Test
     fun commands_map_to_actions() {
-        assertEquals(VoiceCommand.REPEAT, commandFor(VoiceIntent.REPEAT, false))
-        assertEquals(VoiceCommand.SCAN_ANOTHER, commandFor(VoiceIntent.SCAN_ANOTHER, false))
-        assertEquals(VoiceCommand.STOP, commandFor(VoiceIntent.STOP, false))
-        assertEquals(VoiceCommand.READ_NUMBERS, commandFor(VoiceIntent.READ_NUMBERS, true))
+        assertEquals(VoiceCommand.REPEAT, commandFor(VoiceIntent.REPEAT, "عاود", false))
+        assertEquals(VoiceCommand.SCAN_ANOTHER, commandFor(VoiceIntent.SCAN_ANOTHER, "ورقة أخرى", false))
+        assertEquals(VoiceCommand.STOP, commandFor(VoiceIntent.STOP, "وقف", false))
+        assertEquals(VoiceCommand.READ_NUMBERS, commandFor(VoiceIntent.READ_NUMBERS, "الأرقام", true))
+        assertEquals(VoiceCommand.SHARE, commandFor(VoiceIntent.SHARE, "ابعثها", false))
+        assertEquals(VoiceCommand.ASK_AMOUNT, commandFor(VoiceIntent.ASK_AMOUNT, "قداش", false))
+        assertEquals(VoiceCommand.ASK_DEADLINE, commandFor(VoiceIntent.ASK_DEADLINE, "وقتاش", false))
+        assertEquals(VoiceCommand.ASK_WHERE_TO_GO, commandFor(VoiceIntent.ASK_WHERE_TO_GO, "وين نخلص", false))
+        assertEquals(VoiceCommand.ASK_ISSUER, commandFor(VoiceIntent.ASK_ISSUER, "شكون", false))
+    }
+
+    @Test
+    fun an_unknown_intent_is_silence_a_question_or_not_understood() {
+        assertEquals(VoiceCommand.SILENCE, commandFor(VoiceIntent.UNKNOWN, "", false))
+        assertEquals(VoiceCommand.SILENCE, commandFor(VoiceIntent.UNKNOWN, "   ", false))
+        assertEquals(VoiceCommand.NOT_UNDERSTOOD, commandFor(VoiceIntent.UNKNOWN, "شنوة", false))
+        assertEquals(VoiceCommand.NOT_UNDERSTOOD, commandFor(VoiceIntent.UNKNOWN, "شنوة ؟", false))  // one word
+        assertEquals(VoiceCommand.ASK_FREE, commandFor(VoiceIntent.UNKNOWN, "نجم نقسّطها؟", false))
+    }
+
+    @Test
+    fun words_are_counted_without_punctuation() {
+        assertEquals(0, wordCount(" ؟ ! "))
+        assertEquals(1, wordCount("باهي."))
+        assertEquals(3, wordCount("  كيفاش  نخلّص 2 ؟"))
+    }
+
+    @Test
+    fun two_silences_in_a_row_stop_the_listening() {
+        val once = ListenTurns().silence()
+        assertEquals(ListenTurns(1, 1), once)
+        assertEquals(null, once!!.silence())
+        // Something heard in between: the silences are no longer in a row.
+        assertEquals(0, once.miss()!!.silences)
+    }
+
+    @Test
+    fun turns_that_give_nothing_cannot_go_on_for_ever() {
+        val twice = ListenTurns().miss()!!.miss()
+        assertEquals(ListenTurns(0, 2), twice)
+        assertEquals(null, twice!!.miss())
+        assertEquals(null, twice.silence())
     }
 
     @Test
     fun read_numbers_does_nothing_when_no_numbers_were_hidden() {
-        assertEquals(VoiceCommand.IGNORE, commandFor(VoiceIntent.READ_NUMBERS, false))
+        assertEquals(VoiceCommand.IGNORE, commandFor(VoiceIntent.READ_NUMBERS, "الأرقام", false))
     }
 
     @Test
@@ -87,9 +142,9 @@ class VoiceInputTest {
     }
 
     @Test
-    fun yes_no_and_unknown_are_not_commands() {
-        for (heard in listOf(VoiceIntent.YES, VoiceIntent.NO, VoiceIntent.UNKNOWN)) {
-            assertEquals(heard.name, VoiceCommand.NOT_UNDERSTOOD, commandFor(heard, true))
+    fun yes_and_no_are_not_commands() {
+        for (heard in listOf(VoiceIntent.YES, VoiceIntent.NO)) {
+            assertEquals(heard.name, VoiceCommand.NOT_UNDERSTOOD, commandFor(heard, "ايه باهي", true))
         }
     }
 }

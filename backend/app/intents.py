@@ -2,8 +2,8 @@
 
 The transcript is normalized (diacritics, tatweel, alef/ya/ta-marbuta forms, punctuation) and
 matched as whole words against keyword lists. Longest phrases win, so "موش باهي" (no) is not
-also read as "باهي" (yes). If the transcript matches two intents, or none, the answer is
-UNKNOWN: the app asks the user to confirm instead of guessing. The transcript is never logged.
+also read as "باهي" (yes). If the transcript matches two intents (other than "yes" plus one
+command), or none, the answer is UNKNOWN: the app asks the user to confirm instead of guessing. The transcript is never logged.
 """
 
 import unicodedata
@@ -41,11 +41,19 @@ INTENT_PHRASES: dict[IntentName, tuple[str, ...]] = {
         "وراقي", "جيبلي الفاتورة", "الفاتورة القديمة", "فاتورة steg الشهر الفايت",
         "papier sauvegardé", "mes anciennes factures",
     ),
+    IntentName.SHARE: ("ابعث", "شارك", "ابعثها", "ارسل"),
+    IntentName.MY_PAPERS: ("أوراقي", "ورقاتي", "الأوراق اللي حفظت"),
+    IntentName.NEXT_DEADLINE: ("أقرب أجل", "وقتاش أقرب أجل"),
+    IntentName.TOTAL_DUE: ("شنوة لازمني نخلّص", "قداش لازمني في الكل"),
+    IntentName.ASK_ISSUER: ("شكون باعثها", "من عند شكون"),
+    IntentName.DELETE_ALL: ("امسح الكل", "امسح كل الأوراق"),
 }
 MATCH_CONFIDENCE = 0.9
-# Words that bias Whisper towards the commands the app understands (public, no user data).
+# Words that bias Whisper towards the commands the app understands (public, no user data). Kept
+# under 150 characters for Groq's prompt limit, with the commands the app acts on first.
 WHISPER_PROMPT = (
-    "آه، نعم، باهي، لا، موش باهي، بلاش، عاود، ورقة أخرى، اقرا الأرقام، وقف، خلاص"
+    "آه، نعم، لا، عاود، وقف، ورقة أخرى، قداش، وقتاش، وين نمشي، شكون باعثها، ابعثها، "
+    "اقرا الأرقام، باهي، بلاش، خلاص، امسح الكل، أقرب أجل، أوراقي"
 )
 _ALEF_YA_TA = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه"})
 
@@ -67,7 +75,17 @@ _PHRASES: list[tuple[tuple[str, ...], IntentName]] = [
 
 
 def match_intent(transcript: str) -> tuple[IntentName, float]:
-    """The one intent the transcript clearly asks for, else (UNKNOWN, 0.0)."""
+    """The intent and confidence of :func:`match_command`."""
+    intent, confidence, _ = match_command(transcript)
+    return intent, confidence
+
+
+def match_command(transcript: str) -> tuple[IntentName, float, bool]:
+    """(intent, confidence, affirmed) for what the transcript clearly asks, else UNKNOWN.
+
+    "Yes" said together with exactly one other command ("آه ابعثها") is that command with
+    affirmed set. "No" together with anything else is never guessed.
+    """
     words = normalize_transcript(transcript)
     found = [
         (len(phrase), start, intent)
@@ -83,6 +101,9 @@ def match_intent(transcript: str) -> tuple[IntentName, float]:
             continue  # already part of a longer phrase
         used.update(span)
         intents.add(intent)
+    affirmed = len(intents) == 2 and IntentName.YES in intents and IntentName.NO not in intents
+    if affirmed:
+        intents.discard(IntentName.YES)
     if len(intents) == 1:
-        return intents.pop(), MATCH_CONFIDENCE
-    return IntentName.UNKNOWN, 0.0
+        return intents.pop(), MATCH_CONFIDENCE, affirmed
+    return IntentName.UNKNOWN, 0.0, False

@@ -9,12 +9,15 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from .ask import answer_question
 from .config import Settings
 from .images import ImageDecodeError, sanitize_image
-from .intents import INTENT_PHRASES, match_intent  # noqa: F401  (re-exported)
+from .intents import INTENT_PHRASES, match_command  # noqa: F401  (re-exported)
 from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
+    AskRequest,
+    AskResponse,
     IntentName,
     IntentResponse,
     PapersResponse,
@@ -55,6 +58,7 @@ IMAGE_SIGNATURES = {
 }
 DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
 MAX_TTS_BODY_BYTES = 8 * 1024
+MAX_ASK_BODY_BYTES = 32 * 1024
 
 class ApiError(HTTPException):
     """HTTP error carrying a short machine-readable ``reason`` code."""
@@ -337,14 +341,38 @@ def create_app(
                     exc, "Speech recognition is unavailable. Please use the buttons."
                 ) from exc
             transcript = ""  # silence: answer "unknown" so the app asks again
-        matched_intent, confidence = match_intent(transcript)
+        matched_intent, confidence, affirmed = match_command(transcript)
         return IntentResponse(
             transcript=transcript,
             intent=matched_intent,
             confidence=confidence,
-            # Never guess: nothing or several matches means the app must confirm.
-            needs_confirmation=matched_intent is IntentName.UNKNOWN or confidence < 0.8,
+            affirmed=affirmed,
+            # Never guess: nothing or several matches means the app must confirm. So does
+            # deleting everything, however clearly it was heard.
+            needs_confirmation=matched_intent in (IntentName.UNKNOWN, IntentName.DELETE_ALL)
+            or confidence < 0.8,
         )
+
+    @app.post("/ask", response_model=AskResponse)
+    async def ask(
+        request: Request,
+        consent_to_process: bool = Header(..., alias="X-Consent-To-Process"),
+    ) -> AskResponse:
+        if not consent_to_process:
+            raise ApiError(
+                400,
+                "consent_required",
+                "Consent is required before sending this question to Google Gemini.",
+            )
+        body = await read_bounded_body(request, MAX_ASK_BODY_BYTES)
+        try:
+            payload = AskRequest.model_validate_json(body)
+        except ValidationError:
+            # "from None": the validation error repeats the input, which must never be logged.
+            raise ApiError(
+                400, "invalid_request", 'Send JSON like {"question": "...", "fields": {}, "steps": []}.'
+            ) from None
+        return await answer_question(vision_provider, payload, config.ask_timeout_s)
 
     @app.get("/papers", response_model=PapersResponse)
     async def papers(request: Request, query: str = Query("", max_length=100)) -> PapersResponse:

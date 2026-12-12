@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.util.Size
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -47,12 +48,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -127,7 +130,7 @@ class MainActivity : ComponentActivity() {
     private var resumeAsk: (() -> Unit)? = null
 
     /** A question waiting for yes (أيه) or no. */
-    private enum class Confirm { READ, SAVE, DELETE, CONSENT, SHARE, REMINDER }
+    private enum class Confirm { READ, SAVE, DELETE, CONSENT, SHARE, REMINDER, KEEP, DELETE_ONE, DELETE_ALL }
 
     /** Sensitive values found on the photo. Memory only: never written to disk, never logged. */
     private val sensitive = mutableStateOf<List<Finding>>(emptyList())
@@ -144,9 +147,17 @@ class MainActivity : ComponentActivity() {
     private var answerSentences: List<String> = emptyList()
     private var answerAudio: Array<ByteArray?> = emptyArray()
 
-    /** The summary for "share with a trusted person": built from the answer only. Memory only, never logged. */
-    private var shareText: String? = null
+    /** What is known about the answered paper: for questions and for sending a summary. Memory only, never logged. */
+    private var paper: PaperFacts? = null
     private val shareReady = mutableStateOf(false)
+    private val speaker by lazy { paperSpeaker() }
+
+    // "My papers". UI thread only.
+    private val savedPapers = mutableStateOf<List<SavedPaper>?>(null)  // the list on screen; null while loading
+    private var keptId: String? = null                   // the saved paper the answer on screen belongs to
+    private var pendingDelete: SavedPaper? = null        // the paper the delete question is about
+    private var afterSave: (() -> Unit)? = null          // what follows the save and reminder questions
+    private var onAnswerRead: (() -> Unit)? = null       // ends the first reading of an answer (ANSWER -> DONE)
 
     // Voice answers (yes/no, commands). Everything here is UI-thread only unless said otherwise.
     private val voice by lazy { VoiceRecorder(this) }
@@ -162,7 +173,6 @@ class MainActivity : ComponentActivity() {
     }
 
     // Deadline reminders. Memory only, except the record that WaitingPapers keeps (encrypted).
-    private var savedFacts: OfflineFacts? = null          // what the on-device read found, for the paper being saved
     private var pendingReminderId: String? = null        // the saved paper the reminder question is about
     private var pendingOpenPaper: String? = null         // a tapped notification waits for the screen to be ready
     private var cameraShown = false                      // the camera has been on screen (the app is ready for it)
@@ -183,19 +193,23 @@ class MainActivity : ComponentActivity() {
 
     // ---- The flow: one state at a time --------------------------------------------------------
 
-    /** The scan flow, in order. Only one state is active; [goTo] is the only way to change it. */
-    private enum class Flow { SCANNING, CAPTURED, MASKING, UPLOADING, ANSWER, DONE }
+    /**
+     * The scan flow, in order, and PAPERS (the list of saved papers). Only one state is active; [goTo] is the
+     * only way to change it.
+     */
+    private enum class Flow { SCANNING, CAPTURED, MASKING, UPLOADING, ANSWER, DONE, PAPERS }
 
     private val flow = mutableStateOf(Flow.SCANNING)
 
     /** Allowed moves. DONE can also be reached from any middle state when the user leaves the screen. */
     private val allowed = mapOf(
-        Flow.SCANNING to setOf(Flow.CAPTURED, Flow.ANSWER),  // ANSWER: a tapped reminder speaks a saved paper
+        Flow.SCANNING to setOf(Flow.CAPTURED, Flow.ANSWER, Flow.PAPERS),  // ANSWER: a tapped reminder
         Flow.CAPTURED to setOf(Flow.MASKING, Flow.SCANNING, Flow.DONE),
         Flow.MASKING to setOf(Flow.UPLOADING, Flow.ANSWER, Flow.SCANNING, Flow.DONE),
         Flow.UPLOADING to setOf(Flow.ANSWER, Flow.SCANNING, Flow.DONE),
         Flow.ANSWER to setOf(Flow.DONE, Flow.SCANNING),
-        Flow.DONE to setOf(Flow.SCANNING),
+        Flow.DONE to setOf(Flow.SCANNING, Flow.PAPERS),
+        Flow.PAPERS to setOf(Flow.SCANNING, Flow.ANSWER),  // ANSWER: a chosen paper is read again
     )
 
     /** Changes the state (UI thread only) and logs it. Returns false, and does nothing, if the move is not allowed. */
@@ -234,7 +248,6 @@ class MainActivity : ComponentActivity() {
         // Leftovers of an earlier run (a crash, or the app was killed): delete them.
         ioExecutor.execute {
             cacheDir.listFiles { f -> isLeftoverTempFile(f.name) }?.forEach { it.delete() }
-            waiting.purgeOldRecords()
         }
         rememberOpenRequest(intent)
         setContent {
@@ -271,8 +284,9 @@ class MainActivity : ComponentActivity() {
         audio.stop()
         releaseCamera()  // not in use in the background
         cameraEpoch.intValue++  // while scanning: a new preview binds the camera when the app comes back
-        // Leaving in the middle of a run: it is over. "صوّر ورقة أخرى" starts a new scan.
-        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) goTo(Flow.DONE)
+        // Leaving in the middle of a run: it is over. "صوّر ورقة أخرى" starts a new scan. From the list: the camera.
+        if (flow.value == Flow.PAPERS) goTo(Flow.SCANNING)
+        else if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) goTo(Flow.DONE)
         super.onStop()
     }
 
@@ -338,8 +352,6 @@ class MainActivity : ComponentActivity() {
         var step by remember { mutableStateOf(if (granted) Step.Camera else Step.Asking) }
         var cameraAnnounced by remember { mutableStateOf(false) }
 
-        val papersMessage = stringResource(R.string.my_papers_placeholder)
-
         val launcher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { isGranted ->
@@ -368,7 +380,9 @@ class MainActivity : ComponentActivity() {
                 launcher.launch(Manifest.permission.CAMERA)
             })
 
-            Step.Camera -> CameraScreen(
+            Step.Camera -> if (flow.value == Flow.PAPERS) {
+                PapersScreen(savedPapers.value, spoken.value, pendingConfirm.value)
+            } else CameraScreen(
                 message = spoken.value,
                 onCameraReady = {
                     cameraShown = true
@@ -379,14 +393,12 @@ class MainActivity : ComponentActivity() {
                     }
                     maybeOpenSavedPaper()
                 },
-                onMyPapers = {
-                    announceText(papersMessage, AvatarState.TALK)
-                },
+                onMyPapers = ::openPapers,
                 hasSensitive = sensitive.value.isNotEmpty(),
                 confirm = pendingConfirm.value,
                 waitingCount = waitingCount.intValue,
                 answerMode = flow.value != Flow.SCANNING,
-                canShare = SHOW_SHARE && flow.value == Flow.DONE && shareReady.value,
+                canShare = flow.value == Flow.DONE && shareReady.value,
                 onShare = ::requestShare,
                 cameraEpoch = cameraEpoch.intValue,
                 onScanAnother = ::scanAnotherAction,
@@ -405,9 +417,22 @@ class MainActivity : ComponentActivity() {
         // An open microphone is closed first: it would record the replay.
         when (flow.value) {
             Flow.SCANNING -> lastGuidance?.let { cancelListening(); announce(it) } ?: vibrate(this)
-            Flow.ANSWER -> { cancelListening(); repeatAnswer() }
-            // The cancelled listening would have sent the waiting papers: do it after the replay.
-            Flow.DONE -> { cancelListening(); repeatAnswer { processWaiting() } }
+            // Replaying cuts the first reading, whose end moves the flow on: the replay takes that over.
+            Flow.ANSWER -> {
+                val end = onAnswerRead
+                // Nothing to replay yet, or the backend's voice has not arrived: the first reading goes on.
+                if (end == null || backendVoice() && answerAudio.firstOrNull() == null) vibrate(this)
+                else { cancelListening(); repeatAnswer(end) }
+            }
+            Flow.PAPERS -> {
+                cancelListening()
+                if (answerSentences.isEmpty()) readPapers(scanSession)  // nothing said yet, or one was deleted
+                else repeatAnswer { listenCommand(scanSession) }
+            }
+            // "Saved" is being said and the reminder comes next: replaying would cut that off.
+            // Otherwise the cancelled listening would have sent the waiting papers: do it after the replay.
+            Flow.DONE -> if (afterSave != null && pendingConfirm.value == null) vibrate(this)
+                else { cancelListening(); repeatAnswer { processWaiting() } }
             else -> vibrate(this)  // CAPTURED, MASKING, UPLOADING: nothing to repeat yet
         }
     }
@@ -640,15 +665,13 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (SHOW_MY_PAPERS) {
-                        FahimniButton(
-                            label = stringResource(R.string.my_papers),
-                            description = stringResource(R.string.my_papers_description),
-                            icon = Icons.AutoMirrored.Filled.List,
-                            onClick = onMyPapers,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    FahimniButton(
+                        label = stringResource(R.string.my_papers),
+                        description = stringResource(R.string.my_papers_description),
+                        icon = Icons.AutoMirrored.Filled.List,
+                        onClick = onMyPapers,
+                        modifier = Modifier.weight(1f),
+                    )
                     FahimniButton(
                         label = stringResource(R.string.repeat),
                         description = stringResource(R.string.repeat_description),
@@ -751,6 +774,92 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * "My papers", newest first: each paper is a large button that reads it, with its delete button. A question
+     * (delete) replaces the list with yes / no. Volume down or the back button returns to the camera.
+     */
+    @Composable
+    private fun PapersScreen(papers: List<SavedPaper>?, message: Spoken?, confirm: Confirm?) {
+        BackHandler { startScanning(announceNoPaper = true) }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (confirm != null) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (message != null) MessageCard(message.text, 0)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FahimniButton(
+                        label = stringResource(R.string.answer_yes),
+                        description = stringResource(R.string.answer_yes_description),
+                        icon = Icons.Default.Check,
+                        onClick = ::confirmYes,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FahimniButton(
+                        label = stringResource(R.string.answer_no),
+                        description = stringResource(R.string.answer_no_description),
+                        icon = Icons.Default.Close,
+                        onClick = ::confirmNo,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                return@Column
+            }
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (papers != null && papers.isEmpty()) {
+                    Text(text = stringResource(R.string.papers_none), style = MaterialTheme.typography.headlineSmall)
+                }
+                papers?.forEachIndexed { index, paper ->
+                    val line = stringResource(R.string.papers_item, (index + 1).toString(), speaker.line(paper))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FahimniButton(
+                            label = line,
+                            description = stringResource(R.string.open_paper_description, line),
+                            icon = Icons.Default.PlayArrow,
+                            onClick = { openSavedPaper(paper.id) },
+                            modifier = Modifier.weight(3f),
+                        )
+                        FahimniButton(
+                            label = stringResource(R.string.delete_paper),
+                            description = stringResource(R.string.delete_paper_description, line),
+                            icon = Icons.Default.Delete,
+                            onClick = { requestDeletePaper(paper.id) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!papers.isNullOrEmpty()) {
+                    FahimniButton(
+                        label = stringResource(R.string.delete_all),
+                        description = stringResource(R.string.delete_all_description),
+                        icon = Icons.Default.Delete,
+                        onClick = ::requestDeleteAll,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                FahimniButton(
+                    label = stringResource(R.string.back),
+                    description = stringResource(R.string.back_description),
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    onClick = { startScanning(announceNoPaper = true) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
@@ -867,7 +976,10 @@ class MainActivity : ComponentActivity() {
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (!goTo(Flow.CAPTURED)) return
+                    if (!goTo(Flow.CAPTURED)) {
+                        file.delete()  // the screen changed while the photo was being taken
+                        return
+                    }
                     // From here until "صوّر ورقة أخرى": no analysis, no auto-capture.
                     analysis.clearAnalyzer()
                     analyzer.stop()
@@ -981,7 +1093,7 @@ class MainActivity : ComponentActivity() {
                 when (outcome) {
                     is OnlineOutcome.Answer ->
                         if (outcome.message.isBlank()) failAndScanAgain(session)
-                        else answerOnline(outcome.message, outcome.fields, session)
+                        else answerOnline(outcome.message, outcome.fields, outcome.checklist, session)
                     is OnlineOutcome.Retake -> retake(outcome, session)
                     // A backend error: guide_fail, then scan again. Never the on-device read.
                     OnlineOutcome.Failed, OnlineOutcome.NotAvailable -> failAndScanAgain(session)
@@ -1017,10 +1129,17 @@ class MainActivity : ComponentActivity() {
     // ---- ANSWER -----------------------------------------------------------------------------------
 
     /** Online: the backend message, sentence by sentence through /tts. */
-    private fun answerOnline(message: String, fields: AnswerFields?, session: Int) {
+    private fun answerOnline(message: String, fields: AnswerFields?, checklist: List<String>, session: Int) {
         if (!goTo(Flow.ANSWER)) return
-        setShareSummary(fields, message)
-        speakSentences(message, session) { runOnUiThread { if (session == scanSession) enterDone(askToSave = false) } }
+        keepPaper(
+            PaperFacts(
+                fields?.type, fields?.issuer, fields?.amount, fields?.deadline, fields?.date,
+                recap = message, steps = checklist,
+            )
+        )
+        val read = { if (session == scanSession) enterDone(offline = false) }
+        onAnswerRead = read
+        speakSentences(message, session) { runOnUiThread(read) }
     }
 
     /** No connection, or no consent: read the masked photo on the phone and say what was found. */
@@ -1032,12 +1151,13 @@ class MainActivity : ComponentActivity() {
                 if (session != scanSession) return@runOnUiThread
                 val cannotRead = facts == null || facts.isEmpty
                 val text = if (cannotRead) getString(R.string.offline_cannot_read) else offlineSentence(facts!!)
-                if (!cannotRead) setShareSummary(null, text)  // the sentence already says issuer, amount and date
-                savedFacts = facts  // if the paper is saved, its deadline can get a reminder
+                if (!cannotRead) keepPaper(paperFacts(facts!!, text))
                 answerSentences = listOf(text)  // for Repeat (the phone TTS reads it again)
                 answerAudio = arrayOfNulls(1)
+                val read = { if (session == scanSession) enterDone(offline = true) }
+                onAnswerRead = read
                 announceTextQueued(text, if (cannotRead) AvatarState.STOP else AvatarState.TALK, session) {
-                    runOnUiThread { if (session == scanSession) enterDone(askToSave = true) }
+                    runOnUiThread(read)
                 }
             }
         }
@@ -1067,14 +1187,19 @@ class MainActivity : ComponentActivity() {
      * Speaks [message] with one /tts call (several, one after the other, only for a long message).
      * The audio is kept in memory for Repeat, per chunk. If
      * /tts fails for a chunk, the phone TTS reads that chunk. [onAllDone] runs (on the UI thread) after the last one.
+     * [remember] false: this is not an answer, so Repeat keeps the one before.
      */
-    private fun speakSentences(message: String, session: Int, onAllDone: (() -> Unit)? = null) {
+    private fun speakSentences(
+        message: String, session: Int, remember: Boolean = true, onAllDone: (() -> Unit)? = null,
+    ) {
         val sentences = chunks(message)
         if (sentences.isEmpty()) { onAllDone?.invoke(); return }
         val seq = ++speechSeq
-        answerSentences = sentences
         val cache = arrayOfNulls<ByteArray>(sentences.size)
-        answerAudio = cache
+        if (remember) {
+            answerSentences = sentences
+            answerAudio = cache
+        }
         val fetches = arrayOfNulls<CompletableFuture<ByteArray?>>(sentences.size)
 
         fun fetch(i: Int): CompletableFuture<ByteArray?> = fetches[i]
@@ -1103,6 +1228,19 @@ class MainActivity : ComponentActivity() {
             }
         }
         next(0)
+    }
+
+    /** A new sentence: the backend's voice (/tts) when it may be used, otherwise the phone's. */
+    private fun say(text: String, session: Int, remember: Boolean, onDone: () -> Unit) {
+        if (backend.configured && voiceOnline && hasConsent()) {
+            speakSentences(text, session, remember) { runOnUiThread(onDone) }
+        } else {
+            if (remember) {
+                answerSentences = listOf(text)
+                answerAudio = arrayOfNulls(1)
+            }
+            announceTextQueued(text, AvatarState.TALK, session) { runOnUiThread(onDone) }
+        }
     }
 
     /** Repeat: the cached audio again. No network call. */
@@ -1216,15 +1354,63 @@ class MainActivity : ComponentActivity() {
 
     // ---- DONE -------------------------------------------------------------------------------------
 
-    /** The answer has been said. Offline: offer to save the photo for later. Online: send waiting papers. */
-    private fun enterDone(askToSave: Boolean) {
+    /**
+     * The answer has been said. First: save its fields in "my papers"? ([offer] false: it is already saved.)
+     * Then, offline, the photo for later; online, the commands and the waiting papers.
+     */
+    private fun enterDone(offline: Boolean, offer: Boolean = true) {
         if (!goTo(Flow.DONE)) return
-        if (askToSave) {
-            askToSave()  // the masked copy stays until the answer: saved (encrypted) or deleted
-        } else {
-            deleteMaskedCopy()
-            startCommandMode(scanSession)  // listens, then sends the waiting papers (processWaiting)
+        onAnswerRead = null
+        // Offline the masked copy stays until the photo question: saved (encrypted) or deleted.
+        if (!offline) deleteMaskedCopy()
+        val session = scanSession
+        val next: () -> Unit = {
+            if (!offline) startCommandMode(session)  // listens, then sends the waiting papers (processWaiting)
+            else if (maskedCopy != null) askToSave()
         }
+        if (offer) offerToKeep(next) else next()
+    }
+
+    // ---- "My papers": save the fields ----------------------------------------------------------------
+
+    /** Asks to save the answered paper (fields only), then runs [then]. At once if there is nothing to save. */
+    private fun offerToKeep(then: () -> Unit) {
+        if (!canKeep(paper)) {
+            then()
+            return
+        }
+        afterSave = then
+        pendingConfirm.value = Confirm.KEEP
+        askByVoice(Confirm.KEEP)
+    }
+
+    /** Yes: the record is encrypted on the phone. A deadline still ahead: the reminder is offered. */
+    private fun keepRecord() {
+        val facts = paper ?: return finishSaving()
+        val masked = maskedValues()
+        val session = scanSession
+        val id = WaitingPapers.newId()
+        ioExecutor.execute {
+            val record = speaker.record(id, facts, masked, System.currentTimeMillis())
+            val saved = waiting.saveRecord(record)
+            val remind = saved && ReminderScheduler.slotsFor(record).isNotEmpty()
+            runOnUiThread {
+                if (session != scanSession) return@runOnUiThread
+                if (saved) keptId = id
+                val result = getString(if (saved) R.string.keep_done else R.string.keep_failed)
+                say(result, session, remember = false) {
+                    if (session == scanSession) {
+                        if (remind) askReminder(id) else finishSaving()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishSaving() {
+        val next = afterSave
+        afterSave = null
+        next?.invoke()
     }
 
     /** Deletes the clear masked copy of this run (if any). Never touches the encrypted waiting papers. */
@@ -1254,27 +1440,16 @@ class MainActivity : ComponentActivity() {
     private fun saveForLater() {
         val masked = maskedCopy ?: return
         maskedCopy = null
-        val session = scanSession
-        val facts = savedFacts
+        val id = keptId ?: WaitingPapers.newId()  // the same id as the record: deleting it removes the photo too
         ioExecutor.execute {
-            val id = waiting.save(masked)
+            val saved = waiting.save(masked, id) != null
             masked.delete()  // saved: only the encrypted copy remains. Not saved: nothing remains.
-            // A deadline that is still ahead: keep what a reminder needs (encrypted), and offer the reminder.
-            val deadline = facts?.deadline
-            val remind = id != null && facts != null && deadline != null &&
-                ReminderTimes.slots(deadline.year, deadline.month, deadline.day, System.currentTimeMillis(), TimeZone.getDefault())
-                    .isNotEmpty() &&
-                waiting.saveMeta(SavedPaperMeta(id, facts.issuer, facts.amount, deadline))
             runOnUiThread {
                 waitingCount.intValue = waiting.count()
-                val saved = id != null
                 announceText(
                     getString(if (saved) R.string.save_done else R.string.save_failed),
                     if (saved) AvatarState.TALK else AvatarState.STOP,
-                ) {
-                    // The question comes after "saved", unless the user has moved on meanwhile.
-                    if (remind) runOnUiThread { if (session == scanSession) askReminder(id) }
-                }
+                )
             }
         }
     }
@@ -1298,10 +1473,20 @@ class MainActivity : ComponentActivity() {
         val session = scanSession
         withNotificationPermission(session) {
             ioExecutor.execute {
-                val meta = waiting.loadMeta(id)
-                val count = meta?.let { ReminderScheduler.schedule(this, it) } ?: 0
+                val record = waiting.record(id)?.withReminder(true)
+                val count = if (record != null && waiting.saveRecord(record)) {
+                    ReminderScheduler.schedule(this, record)
+                } else 0
                 runOnUiThread {
-                    if (count > 0) announceText(getString(R.string.reminder_set), AvatarState.TALK) else vibrate(this)
+                    if (session != scanSession) return@runOnUiThread
+                    if (count > 0) {
+                        announceText(getString(R.string.reminder_set), AvatarState.TALK) {
+                            runOnUiThread { if (session == scanSession) finishSaving() }
+                        }
+                    } else {
+                        vibrate(this)
+                        finishSaving()
+                    }
                 }
             }
         }
@@ -1348,31 +1533,131 @@ class MainActivity : ComponentActivity() {
      */
     private fun maybeOpenSavedPaper() {
         val id = pendingOpenPaper ?: return
-        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) return
+        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE && flow.value != Flow.PAPERS) return
         pendingOpenPaper = null
+        openSavedPaper(id)
+    }
+
+    /** A paper chosen in the list, or a tapped reminder. */
+    private fun openSavedPaper(id: String) {
+        val session = scanSession
         ioExecutor.execute {
-            val meta = waiting.loadMeta(id)
-            runOnUiThread { if (meta != null) showSavedPaper(meta) else vibrate(this) }  // deleted since
+            val record = waiting.record(id)
+            runOnUiThread {
+                if (session != scanSession) return@runOnUiThread
+                if (record != null) showSavedPaper(record) else vibrate(this)  // deleted since
+            }
         }
     }
 
-    /** Speaks a saved paper with the answer path: online through /tts, otherwise the phone's reading of the text. */
-    private fun showSavedPaper(meta: SavedPaperMeta) {
-        if (flow.value == Flow.DONE) startScanning(announceNoPaper = false) else if (flow.value == Flow.SCANNING) clearSensitive() else return
+    /** Reads a saved paper with the answer path; then questions can be asked about it. */
+    private fun showSavedPaper(saved: SavedPaper) {
+        when (flow.value) {
+            Flow.DONE -> startScanning(announceNoPaper = false)
+            Flow.SCANNING, Flow.PAPERS -> clearSensitive()
+            else -> return
+        }
         val session = scanSession
         if (!goTo(Flow.ANSWER)) return
         releaseCamera()  // answer mode: the camera is off
-        val text = offlineSentence(OfflineFacts(meta.amount, meta.deadline, meta.issuer))
-        setShareSummary(null, text)
-        if (backend.configured && hasConsent()) {
-            speakSentences(text, session) { runOnUiThread { if (session == scanSession) enterDone(askToSave = false) } }
-        } else {
-            answerSentences = listOf(text)
-            answerAudio = arrayOfNulls(1)
-            announceTextQueued(text, AvatarState.TALK, session) {
-                runOnUiThread { if (session == scanSession) enterDone(askToSave = false) }
+        keptId = saved.id
+        keepPaper(saved.facts())
+        val read = { if (session == scanSession) enterDone(offline = false, offer = false) }
+        onAnswerRead = read
+        say(speaker.replay(saved), session, remember = true, read)
+    }
+
+    // ---- "My papers": the list ------------------------------------------------------------------------
+
+    /** The list, on screen and read aloud; then a number, "delete", or another command. */
+    private fun openPapers() {
+        if (flow.value != Flow.SCANNING && flow.value != Flow.DONE) return
+        clearSensitive()
+        if (!goTo(Flow.PAPERS)) return
+        releaseCamera()
+        vibrate(this)
+        val session = scanSession
+        ioExecutor.execute {
+            val list = waiting.records()
+            runOnUiThread { if (session == scanSession) savedPapers.value = list }
+            val reachable = backend.health()
+            runOnUiThread {
+                if (session != scanSession) return@runOnUiThread
+                voiceOnline = reachable
+                if (pendingConfirm.value == null) readPapers(session)
             }
         }
+    }
+
+    private fun readPapers(session: Int) {
+        val list = savedPapers.value ?: return
+        say(speaker.papersList(list), session, remember = true) { listenCommand(session) }
+    }
+
+    /** next_deadline and total_due: computed on the phone from the saved fields, then spoken. */
+    private fun speakFromPapers(session: Int, sentence: (List<SavedPaper>) -> String) {
+        val token = voiceToken
+        ioExecutor.execute {
+            val text = sentence(waiting.records())
+            runOnUiThread {
+                if (token != voiceToken || session != scanSession) return@runOnUiThread
+                say(text, session, remember = true) { listenCommand(session) }
+            }
+        }
+    }
+
+    private fun requestDeletePaper(id: String) {
+        stopVoiceAndAudio()
+        val session = scanSession
+        ioExecutor.execute {
+            val record = waiting.record(id)
+            runOnUiThread {
+                if (session != scanSession) return@runOnUiThread
+                if (record == null) {
+                    vibrate(this)
+                } else {
+                    pendingDelete = record
+                    pendingConfirm.value = Confirm.DELETE_ONE
+                    askByVoice(Confirm.DELETE_ONE)
+                }
+            }
+        }
+    }
+
+    private fun requestDeleteAll() {
+        stopVoiceAndAudio()
+        pendingConfirm.value = Confirm.DELETE_ALL
+        askByVoice(Confirm.DELETE_ALL)
+    }
+
+    /** Yes to a delete question: [id] null is delete all. Reminders are cancelled with the records. */
+    private fun deleteSaved(id: String?) {
+        val session = scanSession
+        ioExecutor.execute {
+            if (id == null) waiting.deleteAll() else waiting.delete(id)
+            val list = waiting.records()
+            runOnUiThread {
+                waitingCount.intValue = waiting.count()
+                if (session != scanSession) return@runOnUiThread
+                if (id == null || id == keptId) forgetAnswer()
+                if (flow.value == Flow.PAPERS) {
+                    savedPapers.value = list
+                    answerSentences = emptyList()  // the list that was read is out of date
+                    answerAudio = emptyArray()
+                }
+                val done = getString(if (id == null) R.string.all_deleted else R.string.paper_deleted)
+                say(done, session, remember = false) { listenCommand(session) }
+            }
+        }
+    }
+
+    /** The paper on screen was deleted: nothing more can be asked or sent about it. */
+    private fun forgetAnswer() {
+        keptId = null
+        paper = null
+        shareReady.value = false
+        answerSentences = emptyList()
+        answerAudio = emptyArray()
     }
 
     /**
@@ -1380,15 +1665,18 @@ class MainActivity : ComponentActivity() {
      * Each result is spoken, then the file is deleted. Needs the consent answer to be yes.
      */
     private fun processWaiting() {
-        if (!hasConsent() || waitingCount.intValue == 0 || !queueRunning.compareAndSet(false, true)) return
+        // Never over a question, nor between the save question and what follows it.
+        if (!hasConsent() || waitingCount.intValue == 0 || pendingConfirm.value != null || afterSave != null) return
+        if (!queueRunning.compareAndSet(false, true)) return
         queueExecutor.execute {
             try {
                 while (visible && backend.health()) {
                     val paper = waiting.files().firstOrNull() ?: break
                     val temp = File(cacheDir, "waiting_tmp.jpg")
                     try {
-                        if (!waiting.decrypt(paper, temp)) { waiting.delete(paper); continue }
-                        val message = when (val outcome = backend.read(temp)) {
+                        if (!waiting.decrypt(paper, temp)) { waiting.deletePhoto(paper); continue }
+                        val outcome = backend.read(temp)
+                        val message = when (outcome) {
                             is OnlineOutcome.Answer -> outcome.message
                             is OnlineOutcome.Retake -> outcome.message.orEmpty()
                             else -> break  // an error: keep the paper
@@ -1407,8 +1695,13 @@ class MainActivity : ComponentActivity() {
                             if (session != scanSession || !visible) break  // a new scan or leaving: stop
                         }
                         if (!ok.get()) break
-                        waiting.delete(paper, keepReminder = true)  // the photo goes; the reminder the user asked for stays
+                        waiting.deletePhoto(paper)  // the photo goes; the saved record and its reminders stay
                         runOnUiThread { waitingCount.intValue = waiting.count() }
+                        if (outcome is OnlineOutcome.Answer &&
+                            !afterWaitingAnswer(paper.nameWithoutExtension, outcome, session)
+                        ) {
+                            break  // a question is being asked: the queue goes on after it
+                        }
                     } finally {
                         temp.delete()
                     }
@@ -1417,6 +1710,35 @@ class MainActivity : ComponentActivity() {
                 queueRunning.set(false)
             }
         }
+    }
+
+    /**
+     * A waiting paper has been read online. Already saved: its fields are updated. Not saved: ask, like after
+     * any answer. Returns false when a question was asked. Called on the queue thread.
+     */
+    private fun afterWaitingAnswer(id: String, answer: OnlineOutcome.Answer, session: Int): Boolean {
+        val fields = answer.fields
+        val facts = PaperFacts(
+            fields?.type, fields?.issuer, fields?.amount, fields?.deadline, fields?.date,
+            recap = answer.message, steps = answer.checklist,
+        )
+        if (!canKeep(facts)) return true
+        val old = waiting.record(id)
+        if (old != null) {
+            val updated = speaker.record(id, facts, emptyList(), old.savedAt).withReminder(old.reminder)
+            if (waiting.saveRecord(updated) && updated.reminder) {
+                ReminderScheduler.cancel(this, id)  // the deadline may have been read differently
+                ReminderScheduler.schedule(this, updated)
+            }
+            return true
+        }
+        runOnUiThread {
+            if (session != scanSession || flow.value != Flow.DONE || pendingConfirm.value != null) return@runOnUiThread
+            keptId = null
+            keepPaper(facts)
+            offerToKeep { startCommandMode(session) }
+        }
+        return false
     }
 
     // ---- Questions with yes / no --------------------------------------------------------------
@@ -1428,29 +1750,39 @@ class MainActivity : ComponentActivity() {
     }
 
     /** "Delete the waiting papers": ask first. Available at any time while papers are waiting. */
-    /** "Share with a trusted person": ask first. Nothing leaves the phone until the user picks an app. */
+    /**
+     * "Send": the summary is read, then yes / no, then the share sheet. Nothing leaves the phone until the
+     * user picks an app.
+     */
     private fun requestShare() {
-        if (shareText == null) return
+        if (paper?.canShare != true) return
+        stopVoiceAndAudio()  // the button can be tapped while a command is being listened for
         pendingConfirm.value = Confirm.SHARE
         askByVoice(Confirm.SHARE)
     }
 
-    /** The summary is made of the answer only: type, issuer, amount, date, then the message. */
-    private fun setShareSummary(fields: AnswerFields?, message: String) {
-        val lines = mutableListOf<String>()
-        fields?.type?.let { lines += getString(R.string.share_line_type, it) }
-        fields?.issuer?.let { lines += getString(R.string.share_line_issuer, it) }
-        fields?.amount?.let { lines += getString(R.string.share_line_amount, it) }
-        fields?.date?.let { lines += getString(R.string.share_line_date, it) }
-        lines += message
-        // Safety net: never let a long number (RIB, card, ID) into the summary.
-        shareText = lines.joinToString("\n").replace(Regex("\\d(?:[\\s\\-–]?\\d){7,}"), "")
-        shareReady.value = true
+    private fun keepPaper(facts: PaperFacts) {
+        paper = facts
+        shareReady.value = facts.canShare
     }
+
+    /** The on-device read, as [PaperFacts]. */
+    private fun paperFacts(facts: OfflineFacts, recap: String) = PaperFacts(
+        type = null,
+        issuer = facts.issuer?.name,
+        amount = facts.amount,
+        deadline = facts.deadline?.let { "${it.day}/${it.month}/${it.year}" },
+        date = null,
+        recap = recap,
+        steps = emptyList(),
+    )
+
+    /** What was blacked out on the photo: it never goes into a summary or a question. */
+    private fun maskedValues() = sensitive.value.map { it.value }
 
     /** Opens the Android share sheet with the text only. The user picks the person and the app. */
     private fun shareNow() {
-        val text = shareText ?: return
+        val text = speaker.summary(paper ?: return, maskedValues())
         vibrate(this)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -1478,6 +1810,9 @@ class MainActivity : ComponentActivity() {
             Confirm.DELETE -> deleteWaiting()
             Confirm.SHARE -> shareNow()
             Confirm.REMINDER -> acceptReminder()
+            Confirm.KEEP -> keepRecord()
+            Confirm.DELETE_ONE -> pendingDelete?.let { pendingDelete = null; deleteSaved(it.id) }
+            Confirm.DELETE_ALL -> deleteSaved(null)
             Confirm.CONSENT -> {
                 prefs.edit().putBoolean(KEY_CONSENT, true).apply()  // remembered
                 pendingUpload?.let { upload(it, scanSession) }
@@ -1492,7 +1827,16 @@ class MainActivity : ComponentActivity() {
         vibrate(this)
         stopVoiceAndAudio()
         if (question == Confirm.SAVE) deleteMaskedCopy()  // not saved: nothing is kept
-        if (question == Confirm.REMINDER) pendingReminderId = null  // no reminder: the paper stays saved
+        if (question == Confirm.REMINDER) {
+            pendingReminderId = null  // no reminder: the paper stays saved
+            finishSaving()
+        }
+        if (question == Confirm.KEEP) finishSaving()
+        if (question == Confirm.DELETE_ONE || question == Confirm.DELETE_ALL) {
+            pendingDelete = null
+            listenCommand(scanSession)  // nothing deleted: back to the commands
+        }
+        if (question == Confirm.SHARE) listenCommand(scanSession)  // not sent: back to the questions
         // No consent: nothing is sent. The photo is read on the phone only.
         if (question == Confirm.CONSENT) {
             pendingUpload?.let {
@@ -1505,7 +1849,7 @@ class MainActivity : ComponentActivity() {
 
     private fun deleteWaiting() {
         ioExecutor.execute {
-            waiting.deleteAll()
+            waiting.deletePhotos()  // the waiting photos only: "my papers" stay
             runOnUiThread {
                 waitingCount.intValue = 0
                 announceText(getString(R.string.waiting_deleted), AvatarState.TALK)
@@ -1521,9 +1865,13 @@ class MainActivity : ComponentActivity() {
         pendingUpload = null
         answerSentences = emptyList()
         answerAudio = emptyArray()
-        savedFacts = null
+        onAnswerRead = null
+        afterSave = null
+        keptId = null
+        pendingDelete = null
+        savedPapers.value = null
         pendingReminderId = null
-        shareText = null
+        paper = null
         shareReady.value = false
         sensitive.value = emptyList()
         pendingConfirm.value = null
@@ -1584,9 +1932,19 @@ class MainActivity : ComponentActivity() {
             Confirm.CONSENT -> announce(Guide.CONSENT, done)
             Confirm.SAVE -> announceText(getString(R.string.save_question), AvatarState.TALK, done)
             Confirm.DELETE -> announceText(getString(R.string.delete_question), AvatarState.TALK, done)
-            Confirm.SHARE -> announceText(getString(R.string.share_question), AvatarState.TALK, done)
+            // The summary itself is read before the question.
+            Confirm.SHARE -> paper?.let {
+                val summary = speaker.summary(it, maskedValues()).replace("\n", " ")
+                say(summary + " " + getString(R.string.share_question), scanSession, remember = false, done)
+            }
             // A recorded clip; without it the text is shown and the phone vibrates (never read by TTS).
             Confirm.REMINDER -> announce(Guide.ASK_REMINDER, done)
+            Confirm.KEEP -> say(getString(R.string.keep_question), scanSession, remember = false, done)
+            Confirm.DELETE_ONE -> pendingDelete?.let {
+                val text = getString(R.string.delete_one_question) + " " + speaker.line(it) + "."
+                say(text, scanSession, remember = false, done)
+            }
+            Confirm.DELETE_ALL -> say(getString(R.string.delete_all_question), scanSession, remember = false, done)
         }
     }
 
@@ -1608,7 +1966,7 @@ class MainActivity : ComponentActivity() {
         withMic(session) {
             listenOnce(session, Guide.ASK_YESNO) { heard ->
                 if (!stillAsking() || heard == null) return@listenOnce
-                when (yesNoStep(heard, failures)) {
+                when (yesNoStep(heard.intent, failures)) {
                     YesNoStep.YES -> confirmYes()
                     YesNoStep.NO -> confirmNo()
                     YesNoStep.REPLAY -> playQuestion(question) { listenYesNo(question, session, failures) }
@@ -1638,31 +1996,122 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun listenCommand(session: Int) {
-        fun stillHere() = session == scanSession && flow.value == Flow.DONE
-        fun finish() { if (stillHere()) processWaiting() }
+    /** True if the backend's voice may be used for a new sentence. */
+    private fun backendVoice() = backend.configured && voiceOnline && hasConsent()
+
+    /**
+     * What the backend has no intent for: a number of the list, or "delete". Returns false if [request] is not
+     * something to do here; it is then handled like any other command.
+     */
+    private fun handleListRequest(request: ListRequest, intent: VoiceIntent): Boolean {
+        val list = if (flow.value == Flow.PAPERS) savedPapers.value.orEmpty() else null
+        return when (request) {
+            is ListRequest.Open -> {
+                val chosen = list?.getOrNull(request.number - 1)
+                val free = intent == VoiceIntent.UNKNOWN || intent == VoiceIntent.MY_PAPERS ||
+                    intent == VoiceIntent.SCAN_ANOTHER  // "ورقة ثانية" in the list: the second one
+                if (chosen == null || !free) false else { openSavedPaper(chosen.id); true }
+            }
+            is ListRequest.Delete -> {
+                // Without a number: the only paper of the list, or the one being looked at.
+                val id = if (list == null) keptId
+                else if (request.number != null) list.getOrNull(request.number - 1)?.id
+                else list.singleOrNull()?.id
+                if (id == null) false else { requestDeletePaper(id); true }
+            }
+            ListRequest.DeleteAll -> { requestDeleteAll(); true }
+        }
+    }
+
+    /**
+     * One command or question. After each answer it listens again. It ends on "stop", after two silences in a
+     * row (see [ListenTurns]), or when the user does something else; then the waiting papers are sent.
+     */
+    private fun listenCommand(session: Int, turns: ListenTurns = ListenTurns()) {
+        fun stillHere() = session == scanSession && pendingConfirm.value == null &&
+            (flow.value == Flow.DONE || flow.value == Flow.PAPERS)
+        fun finish() { if (stillHere() && flow.value == Flow.DONE) processWaiting() }
         if (!stillHere()) return
         if (!voiceUsable()) { finish(); return }
         withMic(session, onUnavailable = { finish() }) {
             listenOnce(session, prompt = null) { heard ->
                 if (!stillHere()) return@listenOnce
                 if (heard == null) { finish(); return@listenOnce }
-                val command = commandFor(heard, sensitive.value.isNotEmpty())
+                val request = listRequest(heard.transcript, savedPapers.value?.size ?: 0)
+                if (request != null && handleListRequest(request, heard.intent)) return@listenOnce
+                val command = commandFor(heard.intent, heard.transcript, sensitive.value.isNotEmpty())
                 // Names and a flag only: never audio, never a transcript.
-                Log.d(VOICE, "intent=${heard.name.lowercase()} action=${command.name.lowercase()} " +
+                Log.d(VOICE, "intent=${heard.intent.name.lowercase()} action=${command.name.lowercase()} " +
                     "cachedAnswer=${answerIsCached(answerSentences, answerAudio)}")
                 when (command) {
                     VoiceCommand.REPEAT -> repeatAnswer { listenCommand(session) }
                     VoiceCommand.SCAN_ANOTHER -> scanAnotherAction()
                     VoiceCommand.READ_NUMBERS -> requestRead()
+                    VoiceCommand.SHARE ->
+                        if (paper?.canShare == true) requestShare() else notUnderstood(session, turns.miss())
                     VoiceCommand.STOP -> {
                         stopVoiceAndAudio()
                         speechSeq++  // a replay that was running is over
                         vibrate(this)
                     }
-                    VoiceCommand.NOT_UNDERSTOOD ->
-                        announceQueued(Guide.NOT_UNDERSTOOD, session) { runOnUiThread { finish() } }
-                    VoiceCommand.IGNORE -> { vibrate(this); finish() }
+                    VoiceCommand.MY_PAPERS -> if (flow.value == Flow.PAPERS) readPapers(session) else openPapers()
+                    VoiceCommand.NEXT_DEADLINE -> speakFromPapers(session) { speaker.nextDeadline(it) }
+                    VoiceCommand.TOTAL_DUE -> speakFromPapers(session) { speaker.totalDue(it) }
+                    VoiceCommand.DELETE_ALL -> requestDeleteAll()
+                    VoiceCommand.ASK_AMOUNT -> answerQuestion(Question.AMOUNT, session, turns)
+                    VoiceCommand.ASK_DEADLINE -> answerQuestion(Question.DEADLINE, session, turns)
+                    VoiceCommand.ASK_WHERE_TO_GO -> answerQuestion(Question.WHERE_TO_GO, session, turns)
+                    VoiceCommand.ASK_ISSUER -> answerQuestion(Question.ISSUER, session, turns)
+                    VoiceCommand.ASK_FREE -> askBackend(heard.transcript, session, turns)
+                    VoiceCommand.SILENCE -> {
+                        val next = turns.silence()
+                        if (next != null) notUnderstood(session, next) else { vibrate(this); finish() }
+                    }
+                    VoiceCommand.NOT_UNDERSTOOD -> notUnderstood(session, turns.miss())
+                    VoiceCommand.IGNORE -> {
+                        vibrate(this)
+                        turns.miss()?.let { listenCommand(session, it) } ?: finish()
+                    }
+                }
+            }
+        }
+    }
+
+    /** guide_not_understood, then listen again with [next]; null: stop there and send the waiting papers. */
+    private fun notUnderstood(session: Int, next: ListenTurns?) {
+        announceQueued(Guide.NOT_UNDERSTOOD, session) {
+            runOnUiThread {
+                if (next != null) listenCommand(session, next)
+                else if (session == scanSession && flow.value == Flow.DONE) processWaiting()
+            }
+        }
+    }
+
+    /** A question with a fixed answer, built from the fields. */
+    private fun answerQuestion(question: Question, session: Int, turns: ListenTurns) {
+        val facts = paper ?: return notUnderstood(session, turns.miss())
+        say(speaker.answer(question, facts, maskedValues()), session, remember = true) { listenCommand(session) }
+    }
+
+    /** Any other question: POST /ask. The question and the answer are never logged. */
+    private fun askBackend(question: String, session: Int, turns: ListenTurns) {
+        val facts = paper ?: return notUnderstood(session, turns.miss())
+        val request = speaker.askRequest(question, facts, maskedValues())
+        val token = voiceToken  // a key, a button or a new scan meanwhile: the answer is dropped
+        showThinking()
+        voiceExecutor.execute {
+            val reply = try { backend.ask(request) } catch (_: BackendException) { null }
+            runOnUiThread {
+                if (token != voiceToken || session != scanSession) return@runOnUiThread
+                if (reply == null) {
+                    notUnderstood(session, turns.miss())
+                } else {
+                    say(reply.answer, session, remember = true) {
+                        // An answer that is not from the paper counts as a miss: noise cannot loop for ever.
+                        val next = if (reply.grounded) ListenTurns() else turns.miss()
+                        if (next != null) listenCommand(session, next)
+                        else if (session == scanSession && flow.value == Flow.DONE) processWaiting()
+                    }
                 }
             }
         }
@@ -1673,7 +2122,7 @@ class MainActivity : ComponentActivity() {
      * gets what was said, or null if voice could not be used (the buttons and keys remain).
      * The recording is deleted right after the /intent call, or at once if the listening is cancelled.
      */
-    private fun listenOnce(session: Int, prompt: Guide?, onResult: (VoiceIntent?) -> Unit) {
+    private fun listenOnce(session: Int, prompt: Guide?, onResult: (Heard?) -> Unit) {
         val token = ++voiceToken
         fun alive() = token == voiceToken && session == scanSession
         enqueueSound(session) { done ->
@@ -1696,7 +2145,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** POST /intent, then delete the recording whatever happened. [onResult] runs on the UI thread. */
-    private fun sendRecording(file: File, onResult: (VoiceIntent?) -> Unit) {
+    private fun sendRecording(file: File, onResult: (Heard?) -> Unit) {
         voiceExecutor.execute {
             val heard = try {
                 backend.intent(file)
@@ -1751,9 +2200,6 @@ class MainActivity : ComponentActivity() {
         const val VOICE = "Voice"
         const val FLOW = "Flow"
         const val MAX_CHUNK_CHARS = 400
-        // Hidden for now: "my papers" is only a placeholder, and the shared summary needs fixing.
-        const val SHOW_MY_PAPERS = false
-        const val SHOW_SHARE = false
         const val KEY_CONSENT = "consent_process"
     }
 }

@@ -54,6 +54,12 @@ GENERIC_BILL_STEPS = (
 # PLACEHOLDER WORDING: must be checked by a native Derja speaker. Spoken instead of any payment
 # step when the printed deadline is before today. No phone number, fee or penalty is named.
 OVERDUE_NOTICE = "الأجل هذا فات. اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل."
+# PLACEHOLDER WORDING: must be checked by a native Derja speaker. The only answer /ask gives when
+# the paper does not hold the information, or when a model answer cannot be trusted.
+ASK_FALLBACK = "ما لقيتش الجواب في الورقة. اسأل الجهة اللي بعثتها."
+# PLACEHOLDER WORDING: must be checked by a native Derja speaker. Spoken after a letter that does
+# not state both an amount and a date: nothing about paying.
+LETTER_NOTICE = "اتّصل بالجهة اللي باعثة الورقة باش تعرف شنوة تعمل."
 RECEIPT_NOTICE = "الخلاص تمّ من قبل. خلّي الوصل عندك."
 
 
@@ -104,8 +110,10 @@ def build_key_sentence(fields: DocumentFields, bill_label: str | None = None) ->
             f"التاريخ {spoken_date(fields.date or '')}. "
             f"{RECEIPT_NOTICE}"
         )
-    return (
-        f"هاذي {label}{source}. "
-        f"المبلغ {spoken_amount(fields.amount or '')}. "
-        f"آخر أجل {spoken_date(fields.deadline or '')}."
-    )
+    sentence = f"هاذي {label}{source}."
+    # A letter may state no amount or no date: only what it states is said.
+    if fields.amount:
+        sentence += f" المبلغ {spoken_amount(fields.amount)}."
+    if fields.deadline:
+        sentence += f" آخر أجل {spoken_date(fields.deadline)}."
+    return sentence

@@ -38,6 +38,7 @@ class Settings:
     max_audio_bytes: int = 25 * 1024 * 1024
     min_field_confidence: float = 0.75
     analyze_timeout_s: float = 25.0
+    ask_timeout_s: float = 10.0
     tts_timeout_s: float = 10.0
     # A provider with a fallback after it gets this long, so the fallback still has time to answer.
     tts_provider_timeout_s: float = 5.0

@@ -12,6 +12,7 @@ camerax = "1.7.0"
 mlkitTextRecognition = "16.0.1"
 securityCrypto = "1.1.0"
 okhttp = "4.12.0"
+opencv = "4.12.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -35,6 +36,7 @@ mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition"
 androidx-compose-material-icons-core = { group = "androidx.compose.material", name = "material-icons-core" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+opencv = { group = "org.opencv", name = "opencv", version.ref = "opencv" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 
 [plugins]

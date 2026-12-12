@@ -1,0 +1,95 @@
+<resources>
+    <string name="app_name">فهّمني</string>
+
+    <!-- Placeholder Derja text: the team will correct the spelling later. -->
+    <string name="permission_rationale">باش نصوّر الورقة، نحتاج الكاميرا. توّا باش يطلعلك سؤال. اختار الخيار الأول.</string>
+    <string name="permission_denied">ما نجّمش نخدم من غير الكاميرا. اضغط على عاود، و اختار الخيار الأول.</string>
+    <string name="try_again">عاود المحاولة</string>
+    <string name="try_again_description">عاود المحاولة. اضغط باش نطلبو إذن الكاميرا من جديد.</string>
+
+    <string name="camera_preview_description">الكاميرا مفتوحة. وجّه التليفون نحو الورقة.</string>
+    <string name="welcome">مرحبا بيك في فهّمني. حُطّ الورقة على الطاولة وحرّك التليفون فوقها شوية شوية.</string>
+
+    <string name="my_papers">أوراقي</string>
+    <string name="my_papers_description">أوراقي. زر لفتح الأوراق اللي قريتهم قبل.</string>
+    <string name="repeat">عاود</string>
+    <string name="repeat_description">عاود. اسمع آخر جملة مرة أخرى.</string>
+    <string name="my_papers_placeholder">قريب باش تلقى هوني أوراقك.</string>
+
+    <!-- Table scan messages (placeholder Derja), one per state. -->
+    <string name="scan_no_paper">ما نشوفش ورقة. حرّك التليفون شوية شوية على الطاولة.</string>
+    <string name="scan_too_dark">الدنيا ظلام. شعلت الضوء.</string>
+    <string name="scan_upside_down">الورقة مقلوبة. دوّرها.</string>
+    <string name="scan_blank_or_back">هاذي الورقة فارغة. اقلبها.</string>
+    <string name="scan_blurry">ثبّت التليفون. ما تتحرّكش.</string>
+    <string name="scan_ready">ثبّت. نصوّر توّا.</string>
+    <string name="scan_captured">برافو. صوّرت الورقة.</string>
+    <string name="scan_fail">ما نجّمتش نقرا. عاود صوّر.</string>
+
+    <!-- Sensitive numbers (placeholder Derja) -->
+    <string name="sensitive_masked">خبّيت الأرقام الحساسة. تبقى كان في تليفونك.</string>
+    <string name="sensitive_warning">هاذي معلومات حساسة. استعمل السماعات ولا تأكد إنك وحدك. اضغط على أيه باش نقراها.</string>
+    <!-- A line for the consent message (there is no consent screen yet). -->
+    <string name="consent_sensitive_hidden">الأرقام الحساسة تتخبّى على التليفون قبل ما تتبعث الورقة.</string>
+    <string name="read_numbers">اقرا الأرقام</string>
+    <string name="read_numbers_description">اقرا الأرقام الحساسة. زر. نسألك قبل ما نقراها.</string>
+    <string name="answer_yes">أيه</string>
+    <string name="answer_yes_description">أيه. اضغط باش نوافق.</string>
+    <string name="answer_no">لا</string>
+    <string name="answer_no_description">لا. اضغط باش ما نوافقش.</string>
+    <string name="sensitive_label_rib">رقم الحساب البنكي</string>
+    <string name="sensitive_label_card">رقم البطاقة</string>
+    <string name="sensitive_label_cin">رقم بطاقة التعريف</string>
+    <string name="sensitive_label_number">رقم</string>
+
+    <!-- Offline mode, level 1 (placeholder Derja). The sentence is built from these parts. -->
+    <string name="offline_part_issuer">هاذي ورقة من %1$s.</string>
+    <string name="offline_part_amount">المبلغ %1$s دينار.</string>
+    <string name="offline_part_deadline">الأجل الأخير %1$s.</string>
+    <string name="offline_warning">قريتها كان على التليفون، وما تأكّدتش منها.</string>
+    <string name="offline_cannot_read">ما نجّمش نقرا الورقة من غير إنترنت.</string>
+    <string name="issuer_steg">الستاغ</string>
+    <string name="issuer_sonede">الصوناد</string>
+    <string-array name="months">
+        <item>جانفي</item>
+        <item>فيفري</item>
+        <item>مارس</item>
+        <item>أفريل</item>
+        <item>ماي</item>
+        <item>جوان</item>
+        <item>جويلية</item>
+        <item>أوت</item>
+        <item>سبتمبر</item>
+        <item>أكتوبر</item>
+        <item>نوفمبر</item>
+        <item>ديسمبر</item>
+    </string-array>
+
+    <!-- Offline mode, level 2: save for later -->
+    <string name="save_question">تحب نخزّن الصورة باش نقراها كي يرجع الإنترنت؟ اضغط على أيه.</string>
+    <string name="save_done">خزّنت الصورة. هي محفوظة مشفّرة في تليفونك.</string>
+    <string name="save_failed">ما نجّمتش نخزّن الصورة.</string>
+    <plurals name="waiting_papers">
+        <item quantity="one">ورقة وحدة تستنى</item>
+        <item quantity="other">%d أوراق تستناو</item>
+    </plurals>
+    <string name="waiting_result_intro">هاذي ورقة كانت تستنى.</string>
+    <string name="delete_waiting">امسح الأوراق</string>
+    <string name="delete_waiting_description">امسح الأوراق اللي تستنى. زر. نسألك قبل ما نمسحها.</string>
+    <string name="delete_question">تحب نمسح الأوراق اللي تستنى؟ اضغط على أيه.</string>
+    <string name="waiting_deleted">مسحت الأوراق.</string>
+
+    <!-- Consent before the first upload -->
+    <string name="backend_consent">باش نقرا الورقة، نبعث صورتها لـ Google Gemini. نخبّي الأرقام الحساسة قبل ما نبعث، و ما نخزّنش الصورة. الجملة اللي تسمعها تتبعث لمزوّد الصوت المهيّأ في السيرفر، ويمكن زادة لمزوّد بديل: ElevenLabs، Microsoft Azure، ولا Google Gemini. إذا تحب، نقراها في التليفون برك. تسمحلي نبعث؟</string>
+    <!-- Share with a trusted person (placeholder Derja, to be corrected) -->
+    <string name="share_button">ابعثها لشخص نثق فيه</string>
+    <string name="share_button_description">ابعثها لشخص نثق فيه. زر باش نبعث ملخّص الورقة، من غير الصورة.</string>
+    <string name="share_question">نبعث الملخّص؟</string>
+    <string name="share_chooser_title">ابعث الملخّص</string>
+    <string name="share_line_type">نوع الورقة: %1$s</string>
+    <string name="share_line_issuer">الجهة: %1$s</string>
+    <string name="share_line_amount">المبلغ: %1$s</string>
+    <string name="share_line_date">التاريخ: %1$s</string>
+    <string name="scan_another">صوّر ورقة أخرى</string>
+    <string name="scan_another_description">صوّر ورقة أخرى. زر باش نبدا مسح جديد.</string>
+</resources>

@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -143,3 +145,18 @@ def test_intent_endpoint_uses_transcription_and_matches_intent(fake_vision, fake
         )
     assert response.status_code == 200
     assert response.json()["intent"] == "ask_amount"
+
+
+def test_intent_has_an_overall_deadline(fake_vision):
+    class SlowSpeech:
+        async def transcribe(self, audio: bytes, content_type: str) -> str:
+            await asyncio.sleep(5)
+            return ""
+
+    settings = Settings(app_key=APP_KEY, ask_timeout_s=0.05)
+    with TestClient(create_app(settings, vision=fake_vision, speech=SlowSpeech())) as client:
+        response = client.post(
+            "/intent", content=b"RIFF0000WAVE",
+            headers={**AUTH, "Content-Type": "audio/wav", "X-Consent-To-Process": "true"},
+        )
+    assert response.status_code == 504 and response.json()["reason"] == "timeout"

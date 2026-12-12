@@ -341,7 +341,13 @@ def create_app(
         request_id = str(uuid4())
         try:
             async with measure_step(request_id, "transcribe"):
-                transcript = await orchestrator.transcribe(recording, content_type)
+                transcript = await asyncio.wait_for(
+                    orchestrator.transcribe(recording, content_type), config.ask_timeout_s
+                )
+        except asyncio.TimeoutError:
+            raise ApiError(
+                504, "timeout", "Speech recognition took too long. Please use the buttons."
+            ) from None
         except ProviderError as exc:
             if exc.reason != "no_content":
                 raise provider_unavailable(

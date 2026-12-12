@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -57,7 +58,9 @@ class WaitingPapersDeviceTest {
             val end = SystemClock.elapsedRealtime() + 90_000
             while (waits() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(500)
             assertTrue("still waiting after 90 s", !waits())
-            SystemClock.sleep(3_000)  // for the recording of the run
+            SystemClock.sleep(8_000)  // the save question
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_VOLUME_DOWN)  // no: then the help is played
+            SystemClock.sleep(15_000)
         }
     }
 

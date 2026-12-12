@@ -28,10 +28,14 @@ KNOWN_ISSUERS: dict[str, tuple[str, ...]] = {
     "Tunisie Telecom": ("tunisie telecom",),
     "Ooredoo": ("ooredoo",),
     "Orange": ("orange", "orange tunisie"),
-    "CNAM": ("cnam", "caisse nationale d'assurance maladie"),
-    "CNSS": ("cnss", "caisse nationale de securite sociale"),
+    "CNAM": ("cnam", "caisse nationale d'assurance maladie", "الصندوق الوطني للتأمين على المرض", "الكنام"),
+    "CNSS": ("cnss", "caisse nationale de securite sociale", "الصندوق الوطني للضمان الاجتماعي"),
     "La Poste": ("la poste", "poste tunisienne", "la poste tunisienne"),
 }
+
+# State funds with ordinary-sounding names: the model also gives these to a fund that merely sounds like
+# one, so they count only when the paper names them.
+_ONLY_IF_PRINTED = ("CNAM", "CNSS")
 
 # A ministry line, a government header or a regulator: these never bill the customer.
 _GOVERNMENT = re.compile(
@@ -73,4 +77,7 @@ def resolve_issuer(model_issuer: str | None, ocr_text: str) -> str | None:
         return None
     if is_government(model_issuer):
         return known_issuer(ocr_text)
-    return known_issuer(model_issuer) or model_issuer
+    name = known_issuer(model_issuer)
+    if name in _ONLY_IF_PRINTED and not _ALIAS_PATTERNS[name].search(_fold(ocr_text)):
+        return None
+    return name or model_issuer

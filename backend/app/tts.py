@@ -31,7 +31,8 @@ PCM_SAMPLE_RATE = 24000  # ElevenLabs and Azure are asked for raw 24 kHz 16-bit 
 # Part of every cache key: bump it whenever the generated audio changes, so entries made
 # before the change (other format, no lead silence) are never reused.
 CACHE_KEY_VERSION = "v4-wav-lead-silence-500ms-spoken-numbers"
-# Provider errors worth one retry on the same provider, then a fallback provider.
+# Provider errors worth one retry on the same provider, then a fallback provider. A provider that
+# is merely too slow is not retried: the fallback takes over at once.
 RETRYABLE_REASONS = frozenset({"provider_busy", "no_content", "provider_unavailable"})
 RETRY_DELAY_S = 1.0
 # Only provider names, reasons and counts are logged here, never the text.
@@ -40,6 +41,12 @@ logger = logging.getLogger("fahimni.tts")
 
 async def _pause(seconds: float) -> None:
     await asyncio.sleep(seconds)
+
+
+def _answered(report: dict | None, provider: "TTSProvider", *, cached: bool) -> None:
+    logger.info("tts answered provider=%s cached=%s", provider.name, str(cached).lower())
+    if report is not None:
+        report.update(provider=provider.name, cached=cached)
 
 
 def clean_tts_text(text: str) -> str:
@@ -319,37 +326,67 @@ class TTSService:
                 chain.append(candidate)
         return chain
 
-    async def synthesize(self, text: str, provider: TTSProvider) -> tuple[bytes, str]:
-        """Speak ``text`` (normalized for speech); on a transient provider error retry once, then use the fallbacks."""
+    async def synthesize(
+        self, text: str, provider: TTSProvider, *, cache: bool = True, report: dict | None = None
+    ) -> tuple[bytes, str]:
+        """Speak ``text`` (normalized for speech).
+
+        A transient provider error is retried once; after that, and after any other provider error,
+        the fallbacks are used. A provider that
+        has a fallback after it is also abandoned after ``tts_provider_timeout_s``, retry included.
+        The last provider is only bounded by the caller's overall deadline. With ``cache`` off, the
+        audio is neither read from nor written to the disk cache. ``report``, if given, receives
+        ``provider`` (the one that answered) and ``cached``.
+        """
         # Pronunciation overrides first (audio only), then digits and symbols become Arabic words.
         # The cache key and the providers see only this final audio text.
         text = to_speech_text(self.pronunciation.apply(text))
         chain = self._chain(provider)
         last_error: ProviderError | None = None
-        for candidate in chain:
+        for position, candidate in enumerate(chain):
             key = self.cache.key(candidate.name, candidate.voice, candidate.model, text)
-            cached = await asyncio.to_thread(self.cache.get, key, candidate.extension)
+            cached = (
+                await asyncio.to_thread(self.cache.get, key, candidate.extension) if cache else None
+            )
             if cached is not None:
+                _answered(report, candidate, cached=True)
                 return cached, candidate.content_type
-            for attempt in (1, 2):
-                try:
-                    audio = await candidate.synthesize(text)
-                except ProviderError as exc:
-                    if exc.reason not in RETRYABLE_REASONS:
-                        raise
-                    last_error = exc
-                    logger.warning(
-                        "tts provider=%s failed reason=%s attempt=%d", candidate.name, exc.reason, attempt
-                    )
-                    if attempt == 1:
-                        await _pause(RETRY_DELAY_S)
-                    continue
+            limit = self.settings.tts_provider_timeout_s if position < len(chain) - 1 else None
+            try:
+                audio = await asyncio.wait_for(self._attempt_twice(candidate, text), limit)
+            except asyncio.TimeoutError:
+                last_error = ProviderError("Speech synthesis timed out", "timeout")
+                logger.warning("tts provider=%s failed reason=timeout", candidate.name)
+                continue
+            except ProviderError as exc:
+                if exc.reason not in RETRYABLE_REASONS:  # not retried, so not logged yet
+                    logger.warning("tts provider=%s failed reason=%s", candidate.name, exc.reason)
+                last_error = exc
+                continue
+            if cache:
                 await asyncio.to_thread(self.cache.put, key, candidate.extension, audio)
-                if candidate is not provider:
-                    logger.warning("tts fallback used provider=%s instead of %s", candidate.name, provider.name)
-                return audio, candidate.content_type
+            if candidate is not provider:
+                logger.warning("tts fallback used provider=%s instead of %s", candidate.name, provider.name)
+            _answered(report, candidate, cached=False)
+            return audio, candidate.content_type
         assert last_error is not None
         raise last_error
+
+    async def _attempt_twice(self, candidate: TTSProvider, text: str) -> bytes:
+        """One call, and one retry after a pause if the error is transient."""
+        for attempt in (1, 2):
+            try:
+                return await candidate.synthesize(text)
+            except ProviderError as exc:
+                if exc.reason not in RETRYABLE_REASONS:
+                    raise
+                logger.warning(
+                    "tts provider=%s failed reason=%s attempt=%d", candidate.name, exc.reason, attempt
+                )
+                if attempt == 2:
+                    raise
+                await _pause(RETRY_DELAY_S)
+        raise AssertionError("unreachable")
 
     async def aclose(self) -> None:
         for provider in self.providers.values():

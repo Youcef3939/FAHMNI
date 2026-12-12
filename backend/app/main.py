@@ -9,12 +9,15 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from .ask import answer_question
 from .config import Settings
 from .images import ImageDecodeError, sanitize_image
-from .intents import INTENT_PHRASES, match_intent  # noqa: F401  (re-exported)
+from .intents import INTENT_PHRASES, match_command  # noqa: F401  (re-exported)
 from .knowledge import ProcedureKnowledgeBase
 from .models import (
     AnalyzeResponse,
+    AskRequest,
+    AskResponse,
     IntentName,
     IntentResponse,
     PapersResponse,
@@ -55,6 +58,7 @@ IMAGE_SIGNATURES = {
 }
 DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
 MAX_TTS_BODY_BYTES = 8 * 1024
+MAX_ASK_BODY_BYTES = 32 * 1024
 
 class ApiError(HTTPException):
     """HTTP error carrying a short machine-readable ``reason`` code."""
@@ -113,6 +117,7 @@ def create_app(
     rate_limiter = RateLimiter(config.rate_limit_per_minute)
     analyze_gate = ConcurrencyGate(config.max_concurrent_analyze)
     logging.getLogger("uvicorn.access").disabled = True
+    _show_app_logs()
     if not config.app_key:
         logger.warning("APP_KEY is not set: every endpoint except /health will answer 401.")
 
@@ -287,8 +292,10 @@ def create_app(
             async with measure_step(
                 str(uuid4()), "tts", provider=provider.name, chars=len(text)
             ):
+                report: dict = {}
                 audio, content_type = await asyncio.wait_for(
-                    tts_service.synthesize(text, provider), config.tts_timeout_s
+                    tts_service.synthesize(text, provider, cache=payload.cache, report=report),
+                    config.tts_timeout_s,
                 )
         except asyncio.TimeoutError:
             raise ApiError(
@@ -298,7 +305,11 @@ def create_app(
             raise provider_unavailable(
                 exc, "The speech service is unavailable. Please try again."
             ) from exc
-        return Response(content=audio, media_type=content_type)
+        headers = {
+            "X-TTS-Provider": str(report.get("provider", "")),
+            "X-TTS-Cache": "hit" if report.get("cached") else "miss",
+        }
+        return Response(content=audio, media_type=content_type, headers=headers)
 
     @app.post(
         "/intent",
@@ -330,21 +341,51 @@ def create_app(
         request_id = str(uuid4())
         try:
             async with measure_step(request_id, "transcribe"):
-                transcript = await orchestrator.transcribe(recording, content_type)
+                transcript = await asyncio.wait_for(
+                    orchestrator.transcribe(recording, content_type), config.ask_timeout_s
+                )
+        except asyncio.TimeoutError:
+            raise ApiError(
+                504, "timeout", "Speech recognition took too long. Please use the buttons."
+            ) from None
         except ProviderError as exc:
             if exc.reason != "no_content":
                 raise provider_unavailable(
                     exc, "Speech recognition is unavailable. Please use the buttons."
                 ) from exc
             transcript = ""  # silence: answer "unknown" so the app asks again
-        matched_intent, confidence = match_intent(transcript)
+        matched_intent, confidence, affirmed = match_command(transcript)
         return IntentResponse(
             transcript=transcript,
             intent=matched_intent,
             confidence=confidence,
-            # Never guess: nothing or several matches means the app must confirm.
-            needs_confirmation=matched_intent is IntentName.UNKNOWN or confidence < 0.8,
+            affirmed=affirmed,
+            # Never guess: nothing or several matches means the app must confirm. So does
+            # deleting everything, however clearly it was heard.
+            needs_confirmation=matched_intent in (IntentName.UNKNOWN, IntentName.DELETE_ALL)
+            or confidence < 0.8,
         )
+
+    @app.post("/ask", response_model=AskResponse)
+    async def ask(
+        request: Request,
+        consent_to_process: bool = Header(..., alias="X-Consent-To-Process"),
+    ) -> AskResponse:
+        if not consent_to_process:
+            raise ApiError(
+                400,
+                "consent_required",
+                "Consent is required before sending this question to Google Gemini.",
+            )
+        body = await read_bounded_body(request, MAX_ASK_BODY_BYTES)
+        try:
+            payload = AskRequest.model_validate_json(body)
+        except ValidationError:
+            # "from None": the validation error repeats the input, which must never be logged.
+            raise ApiError(
+                400, "invalid_request", 'Send JSON like {"question": "...", "fields": {}, "steps": []}.'
+            ) from None
+        return await answer_question(vision_provider, payload, config.ask_timeout_s)
 
     @app.get("/papers", response_model=PapersResponse)
     async def papers(request: Request, query: str = Query("", max_length=100)) -> PapersResponse:
@@ -358,6 +399,16 @@ def create_app(
             raise ApiError(404, "not_found", "Paper not found.")
 
     return app
+
+
+def _show_app_logs() -> None:
+    """Print the app's own INFO lines (provider names, statuses, timings) next to uvicorn's."""
+    app_logger = logging.getLogger("fahimni")
+    app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        app_logger.addHandler(handler)
 
 
 def _app_key_matches(expected: str | None, provided: str | None) -> bool:

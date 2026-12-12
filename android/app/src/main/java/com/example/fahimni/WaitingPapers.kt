@@ -1,57 +1,94 @@
 package com.example.fahimni
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.security.crypto.EncryptedFile
 import androidx.security.crypto.MasterKey
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Calendar
-import java.util.GregorianCalendar
-import java.util.TimeZone
 
 /**
- * What the phone kept about a saved paper, for its reminders and for speaking it again: issuer, amount and
- * deadline as read on the phone. [id] is the saved photo's name without the extension. toString() never shows values.
- */
-class SavedPaperMeta(val id: String, val issuer: Issuer?, val amount: String?, val deadline: Deadline) {
-    override fun toString() = "SavedPaperMeta"
-}
-
-/**
- * Masked photos saved for later, encrypted (EncryptedFile, AES-256) in the app's private storage.
- * The file name holds the time it was saved. Nothing is stored in clear text here.
+ * What is saved on the phone, encrypted (EncryptedFile, AES-256) in the app's private storage, never on
+ * external storage. Per paper, under one id (see [PaperFiles]):
  *
- * Next to a photo (paper_<time>.enc) there can be an encrypted record paper_<time>.meta with the facts the
- * reminders need. The record is not a waiting paper: it can outlive the photo, which is deleted once the
- * paper has been read online, so that the reminder the user asked for still fires.
+ * - the masked photo: of a saved paper (after a yes, made smaller), and/or waiting for the connection
+ *   (offline, after a yes). Never the original.
+ * - a record of "my papers" (after a yes): fields only, see [SavedPaper]. The reminders are tied to it.
+ *
+ * Nothing is stored in clear text here.
  */
 class WaitingPapers(private val context: Context) {
 
     private val dir = File(context.filesDir, "waiting").apply { mkdirs() }
 
+    private val store = PaperFiles(dir) { id ->
+        ReminderScheduler.cancel(context, id)
+        NotificationManagerCompat.from(context).cancel(id.hashCode())
+    }
+
     private val masterKey by lazy {
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
     }
 
-    /** Waiting papers, oldest first. */
-    fun files(): List<File> =
-        dir.listFiles { f -> f.name.endsWith(".enc") }?.sortedBy { it.name } ?: emptyList()
+    // ---- Photos ------------------------------------------------------------------------------
+
+    /** Photos waiting for the connection, oldest first. */
+    fun files(): List<File> = store.waiting()
 
     fun count() = files().size
 
-    /** Encrypts a copy of [maskedJpeg] into private storage. Returns the paper's id, or null if it failed. */
-    fun save(maskedJpeg: File): String? {
-        val id = "paper_${System.currentTimeMillis()}"
-        val target = File(dir, "$id.enc")
-        return try {
-            encrypted(target).openFileOutput().use { out ->
-                maskedJpeg.inputStream().use { it.copyTo(out) }
+    /** Encrypts a copy of [maskedJpeg] to be read later. Returns the paper's id, or null if it failed. */
+    fun save(maskedJpeg: File, id: String = newId()): String? {
+        val saved = store.storePhoto(id, readLater = true) { target ->
+            encrypted(target).openFileOutput().use { out -> maskedJpeg.inputStream().use { it.copyTo(out) } }
+        }
+        if (!saved) Log.w(TAG, "Saving failed")
+        return id.takeIf { saved }
+    }
+
+    /**
+     * The photo of saved paper [id]: [maskedJpeg] made smaller and encrypted as it is written, so no other
+     * clear copy exists. [readLater]: this same file also waits to be read online.
+     */
+    fun savePhoto(maskedJpeg: File, id: String, readLater: Boolean): Boolean {
+        val saved = store.storePhoto(id, readLater) { target ->
+            val bitmap = checkNotNull(smallBitmap(maskedJpeg))
+            try {
+                encrypted(target).openFileOutput().use {
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, PHOTO_QUALITY, it))
+                }
+            } finally {
+                bitmap.recycle()
             }
-            id
+        }
+        if (!saved) Log.w(TAG, "Saving the photo failed")
+        return saved
+    }
+
+    private fun smallBitmap(jpeg: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(jpeg.path, bounds)
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight) }
+        val decoded = BitmapFactory.decodeFile(jpeg.path, options) ?: return null
+        val (width, height) = fittedSize(decoded.width, decoded.height)
+        val small = Bitmap.createScaledBitmap(decoded, width, height, true)
+        if (small !== decoded) decoded.recycle()
+        return small
+    }
+
+    /** The photo of paper [id], decrypted in memory only. Null if there is none or it cannot be read. */
+    fun photo(id: String): Bitmap? {
+        val file = store.photo(id)
+        if (!file.exists()) return null
+        return try {
+            val bytes = encrypted(file).openFileInput().use { it.readBytes() }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (e: Exception) {
-            Log.w(TAG, "Saving failed: ${e.javaClass.simpleName}")
-            target.delete()
+            Log.w(TAG, "Reading the photo failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -68,39 +105,34 @@ class WaitingPapers(private val context: Context) {
         false
     }
 
-    /**
-     * Deletes the photo. By default its record and reminders go too; [keepReminder] is for a paper that was
-     * just read and spoken online: only the photo goes, the reminder the user asked for stays.
-     */
-    fun delete(paper: File, keepReminder: Boolean = false) {
-        paper.delete()
-        if (!keepReminder) forget(paper.nameWithoutExtension)
-    }
+    /** A photo that cannot be read: it is deleted. */
+    fun deletePhoto(paper: File) = store.deletePhoto(paper.nameWithoutExtension)
 
-    /** Delete all: every photo, every record, every reminder. */
-    fun deleteAll() {
-        files().forEach { it.delete() }
-        dir.listFiles { f -> f.name.endsWith(META_SUFFIX) }?.forEach { forget(it.name.removeSuffix(META_SUFFIX)) }
-    }
+    /** [paper] has been read online. Its photo stays only with a saved paper. */
+    fun stopWaiting(paper: File) = store.stopWaiting(paper.nameWithoutExtension)
 
-    /** Removes a paper's record and cancels its reminders. */
-    private fun forget(id: String) {
-        ReminderScheduler.cancel(context, id)
-        File(dir, "$id$META_SUFFIX").delete()
-    }
+    /** [paper] turned out to be medical or identity: its photo, and a record saved offline, are deleted. */
+    fun refuse(paper: File) = store.delete(paper.nameWithoutExtension)
 
-    // ---- Records for the reminders ------------------------------------------------------------
+    /** "Delete the waiting papers": the saved papers and their photos stay. */
+    fun stopWaitingAll() = store.stopWaitingAll()
 
-    /** Stores the facts of a saved paper, encrypted. Returns false if it failed (no reminder is possible then). */
-    fun saveMeta(meta: SavedPaperMeta): Boolean {
-        val target = File(dir, "${meta.id}$META_SUFFIX")
+    // ---- My papers ---------------------------------------------------------------------------
+
+    /** Deletes one paper: its record, its photo, its reminders and its notification. */
+    fun delete(id: String) = store.delete(id)
+
+    /** Delete all: every record, every photo, every reminder and notification. */
+    fun deleteAll() = store.deleteAll()
+
+    /** Stores a record, encrypted, replacing the one with the same id. False if it failed. */
+    fun saveRecord(paper: SavedPaper): Boolean {
+        val target = store.record(paper.id)
         return try {
             val json = JSONObject()
-                .put("issuer", meta.issuer?.name ?: JSONObject.NULL)
-                .put("amount", meta.amount ?: JSONObject.NULL)
-                .put("year", meta.deadline.year)
-                .put("month", meta.deadline.month)
-                .put("day", meta.deadline.day)
+            paper.toFields().forEach { (name, value) ->
+                json.put(name, if (value is List<*>) JSONArray(value) else value ?: JSONObject.NULL)
+            }
             target.delete()
             encrypted(target).openFileOutput().use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
             true
@@ -111,54 +143,36 @@ class WaitingPapers(private val context: Context) {
         }
     }
 
-    fun loadMeta(id: String): SavedPaperMeta? {
-        val file = File(dir, "$id$META_SUFFIX")
+    fun record(id: String): SavedPaper? {
+        val file = store.record(id)
         if (!file.exists()) return null
         return try {
             val json = JSONObject(encrypted(file).openFileInput().use { String(it.readBytes(), Charsets.UTF_8) })
-            SavedPaperMeta(
-                id = id,
-                issuer = if (json.isNull("issuer")) null else Issuer.valueOf(json.getString("issuer")),
-                amount = if (json.isNull("amount")) null else json.getString("amount"),
-                deadline = Deadline(json.getInt("day"), json.getInt("month"), json.getInt("year")),
-            )
+            val fields = json.keys().asSequence().associateWith { name ->
+                when (val value = json.opt(name)) {
+                    JSONObject.NULL -> null
+                    is JSONArray -> (0 until value.length()).map { value.getString(it) }
+                    else -> value
+                }
+            }
+            savedPaper(id, fields)
         } catch (e: Exception) {  // damaged or unreadable: treated as missing
             Log.w(TAG, "Reading the record failed: ${e.javaClass.simpleName}")
             null
         }
     }
 
-    /** Every record, oldest first. */
-    fun allMeta(): List<SavedPaperMeta> =
-        dir.listFiles { f -> f.name.endsWith(META_SUFFIX) }
-            ?.sortedBy { it.name }
-            ?.mapNotNull { loadMeta(it.name.removeSuffix(META_SUFFIX)) }
-            ?: emptyList()
-
-    /**
-     * Deletes records whose deadline is more than [KEEP_DAYS_AFTER_DEADLINE] days past and whose photo is gone:
-     * nothing is left to remind or to speak. Called when the app starts.
-     */
-    fun purgeOldRecords(nowMillis: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()) {
-        val limit = GregorianCalendar(zone).apply {
-            timeInMillis = nowMillis
-            add(Calendar.DAY_OF_MONTH, -KEEP_DAYS_AFTER_DEADLINE)
-        }
-        val limitKey = limit.get(Calendar.YEAR) * 10_000 + (limit.get(Calendar.MONTH) + 1) * 100 +
-            limit.get(Calendar.DAY_OF_MONTH)
-        for (meta in allMeta()) {
-            val key = meta.deadline.year * 10_000 + meta.deadline.month * 100 + meta.deadline.day
-            if (key < limitKey && !File(dir, "${meta.id}.enc").exists()) forget(meta.id)
-        }
-    }
+    /** Every record, newest first. */
+    fun records(): List<SavedPaper> = newestFirst(store.recordIds().mapNotNull { record(it) })
 
     private fun encrypted(file: File) = EncryptedFile.Builder(
         context, file, masterKey, EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB,
     ).build()
 
-    private companion object {
-        const val TAG = "WaitingPapers"
-        const val META_SUFFIX = ".meta"
-        const val KEEP_DAYS_AFTER_DEADLINE = 30
+    companion object {
+        fun newId() = "paper_${System.currentTimeMillis()}"
+
+        private const val TAG = "WaitingPapers"
+        private const val PHOTO_QUALITY = 80
     }
 }

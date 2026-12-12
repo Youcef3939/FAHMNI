@@ -8,3 +8,25 @@ __pycache__/
 *.py[cod]
 .tts_cache/
 scripts_tmp/
+# Local speech samples and request bodies
+backend/*.wav
+backend/body_*.json
+
+# Generated demo papers
+demo/papers/
+
+# Never commit: local settings, photos, recordings, builds, signing keys. The app's own clips and
+# images under res/ stay; eval/images are already tracked.
+local.properties
+*.jpg
+*.jpeg
+*.heic
+*.mp3
+*.m4a
+*.wav
+*.mp4
+*.apk
+*.aab
+*.jks
+*.keystore
+!android/app/src/main/res/**

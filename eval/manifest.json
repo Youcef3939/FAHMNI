@@ -117,7 +117,7 @@
   {
     "file": "eval/images/18_sonede_clean.jpg",
     "category": "clean",
-    "expected_outcome": "read_only",
+    "expected_outcome": "answered",
     "issuer": "SONEDE",
     "amount": "32.150",
     "deadline": "2026-12-18"
@@ -125,7 +125,7 @@
   {
     "file": "eval/images/19_steg_receipt_paid.jpg",
     "category": "receipt",
-    "expected_outcome": "read_only",
+    "expected_outcome": "answered",
     "issuer": "STEG",
     "amount": "84.320",
     "deadline": "2026-12-20"
@@ -136,5 +136,19 @@
     "expected_outcome": "read_only",
     "issuer": "CNAM",
     "deadline": "2027-01-30"
+  },
+  {
+    "file": "demo/papers/4_caisse_maladie.png",
+    "note": "Fake demo paper, not committed: run python demo/make_papers.py first. Its sender has no sourced procedure, so the answer must say what the paper states.",
+    "category": "paper_actions",
+    "expected_outcome": "read_only",
+    "amount": "120.000",
+    "deadline": "2027-01-15",
+    "message_contains": [
+      "الورقة تقول: تنجّم تخلّص في الشبّاك ولا على الإنترنت.",
+      "وإذا تأخّرت، يزيدو في المبلغ.",
+      "هاذا من الورقة، موش من مصدر رسمي."
+    ],
+    "message_excludes": ["CNAM"]
   }
 ]

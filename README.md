@@ -1,6 +1,21 @@
 # FAHMNI
 
-**FAHMNI** is a Tunisian Derja voice assistant app designed for blind and low-vision users. Point your phone at an official paper (such as a STEG utility bill or payment receipt) and hear what it is, how much you owe, when it is due, and what to do next.
+**FAHMNI (فهّمني)** is an Android voice assistant that helps blind and low-vision users understand everyday papers in Tunisian Derja. Point your phone at a bill or receipt to hear the information the app can verify, including the amount, deadline, and relevant next steps.
+
+- **Scan with confidence:** guided capture checks image quality and masks detected card, bank, and identity numbers on the phone before upload.
+- **Listen and ask:** hear a spoken explanation and ask voice questions about the paper.
+- **Keep track:** save papers on-device, use offline reading for supported details, and set deadline reminders.
+- **Know the limits:** processing uses external AI and speech providers after consent. FAHMNI is a prototype, not an official service or a substitute for checking important information.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Project structure](#project-structure)
+- [Quick start](#quick-start)
+- [Backend API](#backend-api)
+- [Consent, privacy & limits](#consent-privacy--limits)
+- [Testing](#testing)
+- [License](#license)
 
 ---
 
@@ -151,6 +166,8 @@ class node_gemini_service,node_groq_service,node_tts_external toneIndigo
 
 ### 1. Run the Backend
 
+The commands below are shown for Windows PowerShell. On macOS or Linux, use the equivalent commands in the second block.
+
 ```powershell
 cd backend
 python -m venv .venv
@@ -159,11 +176,21 @@ pip install -r requirements-dev.txt
 Copy-Item .env.example .env
 ```
 
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env
+```
+
 Edit `backend/.env` (git-ignored) and fill in `APP_KEY` and your provider keys, then start the server:
 
 ```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
+
+Use the same `uvicorn` command in the activated environment on macOS or Linux.
 
 #### Environment Variables
 
@@ -193,6 +220,15 @@ APP_KEY=the-same-value-as-backend-APP_KEY
 > **Security note:** Never commit `local.properties` or a real key. `APP_KEY` is packaged into the APK and can be extracted, so it is only a development gate—not a production authentication secret. Always use HTTPS for `BACKEND_URL`.
 
 The Android client omits the optional TTS `provider` field, so the backend's `TTS_PROVIDER` and `TTS_FALLBACK` settings control the voice service.
+
+Open the `android/` directory in Android Studio, or build a debug APK from a terminal:
+
+```bash
+cd android
+./gradlew assembleDebug
+```
+
+On Windows, run `.\gradlew.bat assembleDebug` instead. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
